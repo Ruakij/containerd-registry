@@ -42,6 +42,9 @@ type Proxy struct {
 	// NotFoundTTL is how long a ref upstream does not have answers not found
 	// without another pull; 0 disables it.
 	NotFoundTTL Duration `json:"notFoundTTL"`
+	// TagTTL is how long a tag is served without pulling it again to follow
+	// upstream; 0 pulls it on every request.
+	TagTTL Duration `json:"tagTTL"`
 }
 
 // Duration is a time.Duration written as a Go duration string, such as "10s".
@@ -82,7 +85,7 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	// Set before decoding, as 0 is a valid value that setDefaults cannot tell from unset.
-	c := Config{Proxy: Proxy{NotFoundTTL: Duration(10 * time.Second)}}
+	c := Config{Proxy: Proxy{NotFoundTTL: Duration(10 * time.Second), TagTTL: Duration(time.Minute)}}
 	dec := json.NewDecoder(bytes.NewReader(js))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
@@ -126,6 +129,9 @@ func (c *Config) validate() error {
 	}
 	if c.Proxy.NotFoundTTL < 0 {
 		return fmt.Errorf("proxy.notFoundTTL: %v is negative", time.Duration(c.Proxy.NotFoundTTL))
+	}
+	if c.Proxy.TagTTL < 0 {
+		return fmt.Errorf("proxy.tagTTL: %v is negative", time.Duration(c.Proxy.TagTTL))
 	}
 	if d := c.Proxy.Default; d != "" {
 		if _, ok := c.Proxy.Registries[d]; !ok {

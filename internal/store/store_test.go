@@ -62,14 +62,15 @@ func TestPullErr(t *testing.T) {
 	}
 }
 
-// fakeStore counts pulls, which answer pullErr; read answers readErr, or
-// data once a pull succeeded.
+// fakeStore counts pulls, which answer pullErr; read answers ErrNotFound, or
+// data once a pull succeeded or with a local image.
 type fakeStore struct {
 	*Store
 	pulls   int
 	pullErr error
 	data    []byte
 	pulled  bool
+	local   bool
 }
 
 func newFakeStore(ttl time.Duration) *fakeStore {
@@ -83,8 +84,12 @@ func newFakeStore(ttl time.Duration) *fakeStore {
 }
 
 func (f *fakeStore) get(name string, dgst digest.Digest) error {
-	_, _, err := f.manifest(context.Background(), name, dgst, func() (ocispec.Descriptor, []byte, error) {
-		if !f.pulled {
+	return f.getRefresh(name, dgst, false)
+}
+
+func (f *fakeStore) getRefresh(name string, dgst digest.Digest, refresh bool) error {
+	_, _, err := f.manifest(context.Background(), name, dgst, refresh, func() (ocispec.Descriptor, []byte, error) {
+		if !f.pulled && !f.local {
 			return ocispec.Descriptor{}, nil, ErrNotFound
 		}
 		return describe(ocispec.Descriptor{Digest: digest.FromBytes(f.data)}, f.data)
@@ -130,6 +135,94 @@ func TestNotFoundTTL(t *testing.T) {
 	}
 	if off.pulls != 2 {
 		t.Errorf("%d pulls with TTL 0, want 2", off.pulls)
+	}
+}
+
+func TestTagRefresh(t *testing.T) {
+	const tag = "docker.io/x/y:1"
+	f := newFakeStore(time.Minute)
+	f.tagTTL = time.Minute
+	f.local = true
+	f.data = []byte(`{"schemaVersion":2,"config":{},"layers":[]}`)
+	for range 2 {
+		if err := f.getRefresh(tag, "", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f.pulls != 1 {
+		t.Errorf("%d pulls within the TTL, want 1", f.pulls)
+	}
+
+	f.refreshed[tag] = time.Now().Add(-time.Second)
+	if err := f.getRefresh(tag, "", true); err != nil || f.pulls != 2 {
+		t.Errorf("get after expiry = %v with %d pulls, want a second pull", err, f.pulls)
+	}
+
+	if err := f.getRefresh("docker.io/x/y@"+digest.FromBytes(f.data).String(), digest.FromBytes(f.data), false); err != nil || f.pulls != 2 {
+		t.Errorf("digest get = %v with %d pulls, want no refresh", err, f.pulls)
+	}
+
+	off := newFakeStore(0)
+	off.local = true
+	off.data = f.data
+	for range 2 {
+		_ = off.getRefresh(tag, "", true)
+	}
+	if off.pulls != 2 {
+		t.Errorf("%d pulls with TTL 0, want 2", off.pulls)
+	}
+}
+
+func TestTagRefreshMiss(t *testing.T) {
+	f := newFakeStore(0)
+	f.tagTTL = time.Minute
+	f.data = []byte(`{"schemaVersion":2,"config":{},"layers":[]}`)
+	if err := f.getRefresh("docker.io/x/y:1", "", true); err != nil || f.pulls != 1 {
+		t.Errorf("get of a missing tag = %v with %d pulls, want one pull", err, f.pulls)
+	}
+}
+
+func TestTagRefreshFailure(t *testing.T) {
+	const tag = "docker.io/x/y:1"
+	f := newFakeStore(time.Minute)
+	f.tagTTL = time.Minute
+	f.local = true
+	f.data = []byte(`{"schemaVersion":2,"config":{},"layers":[]}`)
+	f.pullErr = errors.New("dial tcp: i/o timeout")
+	for range 2 {
+		if err := f.getRefresh(tag, "", true); err != nil {
+			t.Fatalf("get with a local image = %v, want it served", err)
+		}
+	}
+	if f.pulls != 1 {
+		t.Errorf("%d pulls, want a failed refresh not repeated within the TTL", f.pulls)
+	}
+
+	f.pullErr = fmt.Errorf("%w: gone upstream", ErrNotFound)
+	f.refreshed = nil
+	if err := f.getRefresh(tag, "", true); err != nil {
+		t.Errorf("get with a local image and a tag gone upstream = %v, want it served", err)
+	}
+	if _, ok := f.notFound[tag]; ok {
+		t.Error("tag with a local image remembered as not found")
+	}
+
+	g := newFakeStore(time.Minute)
+	g.tagTTL = time.Minute
+	g.pullErr = fmt.Errorf("%w: gone upstream", ErrNotFound)
+	for range 2 {
+		if err := g.getRefresh(tag, "", true); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("get without a local image = %v, want ErrNotFound", err)
+		}
+	}
+	if g.pulls != 1 {
+		t.Errorf("%d pulls, want the not found remembered", g.pulls)
+	}
+
+	g.pullErr = errors.New("dial tcp: i/o timeout")
+	err := g.getRefresh("docker.io/x/z:1", "", true)
+	if err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("get without a local image = %v, want the pull error", err)
 	}
 }
 

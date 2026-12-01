@@ -38,7 +38,7 @@ const maxManifestSize = 4 << 20
 // ErrNotFound means the manifest or blob exists neither in containerd nor upstream.
 var ErrNotFound = errors.New("not found")
 
-// maxRemembered bounds the not-found and attestation memories.
+// maxRemembered bounds the not-found, refresh and attestation memories.
 const maxRemembered = 10000
 
 // Store is the containerd backend.
@@ -49,11 +49,15 @@ type Store struct {
 	// pull is criPull, replaced in tests.
 	pull        func(ctx context.Context, ref string) error
 	notFoundTTL time.Duration
+	tagTTL      time.Duration
 
 	mu sync.Mutex
 	// notFound maps repo:tag and repo@digest refs whose pull found nothing to
 	// the time until they answer not found without another pull.
 	notFound map[string]time.Time
+	// refreshed maps repo:tag refs to the time until they are served without
+	// another refresh.
+	refreshed map[string]time.Time
 	// attestations holds the attestation manifest digests of served indexes,
 	// which CRI fetches but cannot unpack.
 	attestations map[digest.Digest]struct{}
@@ -61,8 +65,9 @@ type Store struct {
 
 // New connects to the containerd socket at address, which serves both the
 // containerd and the CRI API. A ref whose pull found nothing answers not
-// found without another pull for notFoundTTL.
-func New(ctx context.Context, address string, notFoundTTL time.Duration) (*Store, error) {
+// found without another pull for notFoundTTL. A tag is pulled again to follow
+// upstream at most every tagTTL.
+func New(ctx context.Context, address string, notFoundTTL, tagTTL time.Duration) (*Store, error) {
 	c, err := client.New(address, client.WithDefaultNamespace(namespace))
 	if err != nil {
 		return nil, fmt.Errorf("connect to containerd at %s: %w", address, err)
@@ -77,7 +82,7 @@ func New(ctx context.Context, address string, notFoundTTL time.Duration) (*Store
 		c.Close()
 		return nil, fmt.Errorf("CRI image service at %s: %w", address, err)
 	}
-	s := &Store{client: c, cri: cri, notFoundTTL: notFoundTTL}
+	s := &Store{client: c, cri: cri, notFoundTTL: notFoundTTL, tagTTL: tagTTL}
 	s.pull = s.criPull
 	return s, nil
 }
@@ -89,7 +94,8 @@ func (s *Store) Close() error {
 
 // Manifest returns the manifest or index of repo (fully qualified, such as
 // docker.io/library/node) at ref, a tag or a digest, pulling the image through
-// CRI when containerd does not have it.
+// CRI when containerd does not have it. A tag is pulled again every tagTTL, so
+// containerd re-resolves it upstream; the local image serves when that fails.
 func (s *Store) Manifest(ctx context.Context, repo, ref string) (ocispec.Descriptor, []byte, error) {
 	ctx = namespaces.WithNamespace(ctx, namespace)
 	name := repo + ":" + ref
@@ -101,24 +107,46 @@ func (s *Store) Manifest(ctx context.Context, repo, ref string) (ocispec.Descrip
 		return img.Target, nil
 	}
 	var dgst digest.Digest
+	refresh := true
 	if strings.Contains(ref, ":") {
 		var err error
 		if dgst, err = digest.Parse(ref); err != nil {
 			return ocispec.Descriptor{}, nil, fmt.Errorf("%w: %w", ErrNotFound, err)
 		}
 		name = repo + "@" + ref
+		refresh = false
 		lookup = func() (ocispec.Descriptor, error) { return ocispec.Descriptor{Digest: dgst}, nil }
 	}
-	return s.manifest(ctx, name, dgst, func() (ocispec.Descriptor, []byte, error) { return s.read(ctx, lookup) })
+	return s.manifest(ctx, name, dgst, refresh, func() (ocispec.Descriptor, []byte, error) { return s.read(ctx, lookup) })
 }
 
 // manifest serves name, with dgst set for a digest ref, from read, pulling
 // it on a miss unless it is a known attestation manifest or upstream lacked
 // it within notFoundTTL. The local read runs first, so an image pulled
-// meanwhile by the kubelet is served.
-func (s *Store) manifest(ctx context.Context, name string, dgst digest.Digest, read func() (ocispec.Descriptor, []byte, error)) (ocispec.Descriptor, []byte, error) {
+// meanwhile by the kubelet is served. With refresh, a tag is pulled first
+// unless that happened within tagTTL; when that pull fails, the local image is
+// served if there is one.
+func (s *Store) manifest(ctx context.Context, name string, dgst digest.Digest, refresh bool, read func() (ocispec.Descriptor, []byte, error)) (ocispec.Descriptor, []byte, error) {
+	pulled := false
+	if refresh && s.skipPull(name, dgst) == "" && s.refreshDue(name) {
+		pulled = true
+		pullErr := s.pull(ctx, name)
+		s.rememberRefresh(name)
+		if pullErr != nil {
+			desc, data, err := read()
+			if err != nil {
+				if errors.Is(pullErr, ErrNotFound) {
+					s.rememberNotFound(name)
+				}
+				return ocispec.Descriptor{}, nil, pullErr
+			}
+			slog.Warn("refresh failed, serving the local image", "ref", name, "error", pullErr)
+			s.rememberAttestations(desc.MediaType, data)
+			return desc, data, nil
+		}
+	}
 	desc, data, err := read()
-	if errors.Is(err, ErrNotFound) {
+	if errors.Is(err, ErrNotFound) && !pulled {
 		if why := s.skipPull(name, dgst); why != "" {
 			return ocispec.Descriptor{}, nil, fmt.Errorf("%w: %s %s", ErrNotFound, name, why)
 		}
@@ -152,24 +180,46 @@ func (s *Store) skipPull(name string, dgst digest.Digest) string {
 	return ""
 }
 
+// refreshDue says whether the tag name is to be pulled again.
+func (s *Store) refreshDue(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if until, ok := s.refreshed[name]; ok {
+		if time.Now().Before(until) {
+			return false
+		}
+		delete(s.refreshed, name)
+	}
+	return true
+}
+
 func (s *Store) rememberNotFound(name string) {
-	if s.notFoundTTL <= 0 {
+	s.remember(&s.notFound, name, s.notFoundTTL)
+}
+
+func (s *Store) rememberRefresh(name string) {
+	s.remember(&s.refreshed, name, s.tagTTL)
+}
+
+// remember records name in m for ttl, dropping the expired entries of a full m.
+func (s *Store) remember(m *map[string]time.Time, name string, ttl time.Duration) {
+	if ttl <= 0 {
 		return
 	}
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.notFound == nil {
-		s.notFound = map[string]time.Time{}
+	if *m == nil {
+		*m = map[string]time.Time{}
 	}
-	if len(s.notFound) >= maxRemembered {
-		for n, until := range s.notFound {
+	if len(*m) >= maxRemembered {
+		for n, until := range *m {
 			if !now.Before(until) {
-				delete(s.notFound, n)
+				delete(*m, n)
 			}
 		}
 	}
-	s.notFound[name] = now.Add(s.notFoundTTL)
+	(*m)[name] = now.Add(ttl)
 }
 
 // rememberAttestations records the attestation manifests listed in data when
