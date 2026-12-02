@@ -57,7 +57,7 @@ func run(configPath string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	st, err := store.New(ctx, cfg.Storage.Containerd.Address, time.Duration(cfg.Proxy.NotFoundTTL), time.Duration(cfg.Proxy.TagTTL))
+	st, err := store.New(ctx, cfg.Storage.Containerd.Address, time.Duration(cfg.Proxy.FailureTTL), time.Duration(cfg.Proxy.TagTTL))
 	if err != nil {
 		return err
 	}

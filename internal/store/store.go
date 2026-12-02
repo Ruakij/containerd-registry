@@ -38,7 +38,7 @@ const maxManifestSize = 4 << 20
 // ErrNotFound means the manifest or blob exists neither in containerd nor upstream.
 var ErrNotFound = errors.New("not found")
 
-// maxRemembered bounds the not-found, refresh and attestation memories.
+// maxRemembered bounds the failure, refresh and attestation memories.
 const maxRemembered = 10000
 
 // Store is the containerd backend.
@@ -47,17 +47,17 @@ type Store struct {
 	cri    runtime.ImageServiceClient
 	pulls  singleflight.Group
 	// pull is criPull, replaced in tests.
-	pull        func(ctx context.Context, ref string) error
-	notFoundTTL time.Duration
-	tagTTL      time.Duration
+	pull       func(ctx context.Context, ref string) error
+	failureTTL time.Duration
+	tagTTL     time.Duration
 
 	mu sync.Mutex
-	// notFound maps repo:tag and repo@digest refs whose pull found nothing to
-	// the time until they answer not found without another pull.
-	notFound map[string]time.Time
+	// failed maps repo:tag and repo@digest refs whose pull failed to the time
+	// until they answer with that error without another pull.
+	failed map[string]remembered
 	// refreshed maps repo:tag refs to the time until they are served without
 	// another refresh.
-	refreshed map[string]time.Time
+	refreshed map[string]remembered
 	// attestations holds the attestation manifest digests of served indexes,
 	// which CRI fetches but cannot unpack.
 	attestations map[digest.Digest]struct{}
@@ -65,9 +65,9 @@ type Store struct {
 
 // New connects to the containerd socket at address, which serves both the
 // containerd and the CRI API. A ref whose pull found nothing answers not
-// found without another pull for notFoundTTL. A tag is pulled again to follow
-// upstream at most every tagTTL.
-func New(ctx context.Context, address string, notFoundTTL, tagTTL time.Duration) (*Store, error) {
+// the same error without another pull for failureTTL. A tag is pulled again to
+// follow upstream at most every tagTTL.
+func New(ctx context.Context, address string, failureTTL, tagTTL time.Duration) (*Store, error) {
 	c, err := client.New(address, client.WithDefaultNamespace(namespace))
 	if err != nil {
 		return nil, fmt.Errorf("connect to containerd at %s: %w", address, err)
@@ -82,7 +82,7 @@ func New(ctx context.Context, address string, notFoundTTL, tagTTL time.Duration)
 		c.Close()
 		return nil, fmt.Errorf("CRI image service at %s: %w", address, err)
 	}
-	s := &Store{client: c, cri: cri, notFoundTTL: notFoundTTL, tagTTL: tagTTL}
+	s := &Store{client: c, cri: cri, failureTTL: failureTTL, tagTTL: tagTTL}
 	s.pull = s.criPull
 	return s, nil
 }
@@ -122,22 +122,20 @@ func (s *Store) Manifest(ctx context.Context, repo, ref string) (ocispec.Descrip
 
 // manifest serves name, with dgst set for a digest ref, from read, pulling
 // it on a miss unless it is a known attestation manifest or upstream lacked
-// it within notFoundTTL. The local read runs first, so an image pulled
+// it within failureTTL. The local read runs first, so an image pulled
 // meanwhile by the kubelet is served. With refresh, a tag is pulled first
 // unless that happened within tagTTL; when that pull fails, the local image is
 // served if there is one.
 func (s *Store) manifest(ctx context.Context, name string, dgst digest.Digest, refresh bool, read func() (ocispec.Descriptor, []byte, error)) (ocispec.Descriptor, []byte, error) {
 	pulled := false
-	if refresh && s.skipPull(name, dgst) == "" && s.refreshDue(name) {
+	if refresh && s.skipPull(name, dgst) == nil && s.refreshDue(name) {
 		pulled = true
 		pullErr := s.pull(ctx, name)
 		s.rememberRefresh(name)
 		if pullErr != nil {
 			desc, data, err := read()
 			if err != nil {
-				if errors.Is(pullErr, ErrNotFound) {
-					s.rememberNotFound(name)
-				}
+				s.rememberFailure(name, pullErr)
 				return ocispec.Descriptor{}, nil, pullErr
 			}
 			slog.Warn("refresh failed, serving the local image", "ref", name, "error", pullErr)
@@ -147,13 +145,11 @@ func (s *Store) manifest(ctx context.Context, name string, dgst digest.Digest, r
 	}
 	desc, data, err := read()
 	if errors.Is(err, ErrNotFound) && !pulled {
-		if why := s.skipPull(name, dgst); why != "" {
-			return ocispec.Descriptor{}, nil, fmt.Errorf("%w: %s %s", ErrNotFound, name, why)
+		if skip := s.skipPull(name, dgst); skip != nil {
+			return ocispec.Descriptor{}, nil, skip
 		}
 		if err := s.pull(ctx, name); err != nil {
-			if errors.Is(err, ErrNotFound) {
-				s.rememberNotFound(name)
-			}
+			s.rememberFailure(name, err)
 			return ocispec.Descriptor{}, nil, err
 		}
 		desc, data, err = read()
@@ -164,28 +160,29 @@ func (s *Store) manifest(ctx context.Context, name string, dgst digest.Digest, r
 	return desc, data, err
 }
 
-// skipPull says why name is not worth a pull, or "" when it is.
-func (s *Store) skipPull(name string, dgst digest.Digest) string {
+// skipPull returns why name is not worth a pull, or nil when it is. A recent
+// failure is returned as it was, so it keeps its kind (not found or not).
+func (s *Store) skipPull(name string, dgst digest.Digest) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.attestations[dgst]; ok && dgst != "" {
-		return "is an attestation manifest"
+		return fmt.Errorf("%w: %s is an attestation manifest", ErrNotFound, name)
 	}
-	if until, ok := s.notFound[name]; ok {
-		if time.Now().Before(until) {
-			return "was not found upstream recently"
+	if f, ok := s.failed[name]; ok {
+		if time.Now().Before(f.until) {
+			return fmt.Errorf("%s failed recently: %w", name, f.err)
 		}
-		delete(s.notFound, name)
+		delete(s.failed, name)
 	}
-	return ""
+	return nil
 }
 
 // refreshDue says whether the tag name is to be pulled again.
 func (s *Store) refreshDue(name string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if until, ok := s.refreshed[name]; ok {
-		if time.Now().Before(until) {
+	if r, ok := s.refreshed[name]; ok {
+		if time.Now().Before(r.until) {
 			return false
 		}
 		delete(s.refreshed, name)
@@ -193,16 +190,27 @@ func (s *Store) refreshDue(name string) bool {
 	return true
 }
 
-func (s *Store) rememberNotFound(name string) {
-	s.remember(&s.notFound, name, s.notFoundTTL)
+// rememberFailure records a failed pull of name, except when the caller gave up,
+// which says nothing about upstream.
+func (s *Store) rememberFailure(name string, err error) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	s.remember(&s.failed, name, s.failureTTL, err)
 }
 
 func (s *Store) rememberRefresh(name string) {
-	s.remember(&s.refreshed, name, s.tagTTL)
+	s.remember(&s.refreshed, name, s.tagTTL, nil)
+}
+
+// remembered is a memory entry: valid until the time, with the error it answers.
+type remembered struct {
+	until time.Time
+	err   error
 }
 
 // remember records name in m for ttl, dropping the expired entries of a full m.
-func (s *Store) remember(m *map[string]time.Time, name string, ttl time.Duration) {
+func (s *Store) remember(m *map[string]remembered, name string, ttl time.Duration, err error) {
 	if ttl <= 0 {
 		return
 	}
@@ -210,16 +218,16 @@ func (s *Store) remember(m *map[string]time.Time, name string, ttl time.Duration
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if *m == nil {
-		*m = map[string]time.Time{}
+		*m = map[string]remembered{}
 	}
 	if len(*m) >= maxRemembered {
-		for n, until := range *m {
-			if !now.Before(until) {
+		for n, r := range *m {
+			if !now.Before(r.until) {
 				delete(*m, n)
 			}
 		}
 	}
-	(*m)[name] = now.Add(ttl)
+	(*m)[name] = remembered{until: now.Add(ttl), err: err}
 }
 
 // rememberAttestations records the attestation manifests listed in data when

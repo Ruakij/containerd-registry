@@ -12,7 +12,7 @@ config:
     port: "5000"
   proxy:
     default: docker.io
-    notFoundTTL: 10s
+    failureTTL: 10s
     tagTTL: 60s
     registries:
       docker.io: {}

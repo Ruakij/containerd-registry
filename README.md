@@ -80,7 +80,7 @@ http:
   tls: {cert: ..., key: ...}   # optional
 proxy:
   default: docker.io       # upstream of requests that name none
-  notFoundTTL: 10s         # how long a ref upstream does not have answers 404 without asking again
+  failureTTL: 10s          # how long a failed pull is answered with the same error without asking again; 0 = never
   tagTTL: 60s              # how long a tag is served before pulling it again to follow upstream; 0 = on every request
   registries:              # allowed upstreams
     docker.io: {}
@@ -106,7 +106,7 @@ upstreams belong in the registry config of the node.
    the registry config of the node. When that pull fails, the image already on
    the node is served.
 4. A miss is pulled with the CRI `PullImage` too, and looked up again. A ref
-   upstream lacked within `proxy.notFoundTTL`, and the attestation manifests
+   upstream lacked or failed within `proxy.failureTTL`, and the attestation manifests
    listed in served indexes, answer 404 without a pull.
 5. Blobs are read from the content store; they arrived with their manifest.
 

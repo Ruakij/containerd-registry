@@ -13,7 +13,7 @@ func TestLoad(t *testing.T) {
 	defaults := Config{
 		Log:     Log{Level: "info"},
 		HTTP:    HTTP{Address: "0.0.0.0", Port: "5000"},
-		Proxy:   Proxy{NotFoundTTL: Duration(10 * time.Second), TagTTL: Duration(time.Minute)},
+		Proxy:   Proxy{FailureTTL: Duration(10 * time.Second), TagTTL: Duration(time.Minute)},
 		Storage: Storage{Containerd: Containerd{Address: "/run/containerd/containerd.sock"}},
 	}
 	tests := []struct {
@@ -36,7 +36,7 @@ http:
   tls: {cert: /c, key: /k}
 proxy:
   default: docker.io
-  notFoundTTL: 1m30s
+  failureTTL: 1m30s
   tagTTL: 5m
   registries:
     docker.io: {}
@@ -49,7 +49,7 @@ storage:
 				DistSpecVersion: "1.1.1",
 				Log:             Log{Level: "debug"},
 				HTTP:            HTTP{Address: "127.0.0.1", Port: "5001", TLS: &TLS{Cert: "/c", Key: "/k"}},
-				Proxy:           Proxy{Default: "docker.io", NotFoundTTL: Duration(90 * time.Second), TagTTL: Duration(5 * time.Minute), Registries: map[string]Registry{"docker.io": {}, "ghcr.io": {}}},
+				Proxy:           Proxy{Default: "docker.io", FailureTTL: Duration(90 * time.Second), TagTTL: Duration(5 * time.Minute), Registries: map[string]Registry{"docker.io": {}, "ghcr.io": {}}},
 				Storage:         Storage{Containerd: Containerd{Address: "/run/k3s/containerd/containerd.sock"}},
 			},
 		},
@@ -59,25 +59,25 @@ storage:
 			want: &Config{
 				Log:     defaults.Log,
 				HTTP:    HTTP{Address: "0.0.0.0", Port: "6000"},
-				Proxy:   Proxy{Default: "quay.io", NotFoundTTL: defaults.Proxy.NotFoundTTL, TagTTL: defaults.Proxy.TagTTL, Registries: map[string]Registry{"quay.io": {}}},
+				Proxy:   Proxy{Default: "quay.io", FailureTTL: defaults.Proxy.FailureTTL, TagTTL: defaults.Proxy.TagTTL, Registries: map[string]Registry{"quay.io": {}}},
 				Storage: defaults.Storage,
 			},
 		},
 		{
-			name: "notFoundTTL disabled",
-			data: "proxy: {notFoundTTL: 0s}",
+			name: "failureTTL disabled",
+			data: "proxy: {failureTTL: 0s}",
 			want: &Config{Log: defaults.Log, HTTP: defaults.HTTP, Proxy: Proxy{TagTTL: defaults.Proxy.TagTTL}, Storage: defaults.Storage},
 		},
 		{
 			name: "tagTTL disabled",
 			data: "proxy: {tagTTL: 0s}",
-			want: &Config{Log: defaults.Log, HTTP: defaults.HTTP, Proxy: Proxy{NotFoundTTL: defaults.Proxy.NotFoundTTL}, Storage: defaults.Storage},
+			want: &Config{Log: defaults.Log, HTTP: defaults.HTTP, Proxy: Proxy{FailureTTL: defaults.Proxy.FailureTTL}, Storage: defaults.Storage},
 		},
 		{name: "negative tagTTL", data: "proxy: {tagTTL: -1s}", wantErr: "proxy.tagTTL"},
 		{name: "invalid tagTTL", data: "proxy: {tagTTL: 10}", wantErr: "not a string"},
-		{name: "negative notFoundTTL", data: "proxy: {notFoundTTL: -1s}", wantErr: "proxy.notFoundTTL"},
-		{name: "invalid notFoundTTL", data: "proxy: {notFoundTTL: 10}", wantErr: "not a string"},
-		{name: "notFoundTTL without unit", data: `proxy: {notFoundTTL: "10"}`, wantErr: "missing unit"},
+		{name: "negative failureTTL", data: "proxy: {failureTTL: -1s}", wantErr: "proxy.failureTTL"},
+		{name: "invalid failureTTL", data: "proxy: {failureTTL: 10}", wantErr: "not a string"},
+		{name: "failureTTL without unit", data: `proxy: {failureTTL: "10"}`, wantErr: "missing unit"},
 		{name: "unknown proxy key", data: "proxy: {notFoundTimeout: 1s}", wantErr: `unknown field "notFoundTimeout"`},
 		{name: "unknown top level key", data: "extensions: {}", wantErr: `unknown field "extensions"`},
 		{name: "unknown http key", data: "http: {auth: {}}", wantErr: `unknown field "auth"`},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,7 +75,7 @@ type fakeStore struct {
 }
 
 func newFakeStore(ttl time.Duration) *fakeStore {
-	f := &fakeStore{Store: &Store{notFoundTTL: ttl}}
+	f := &fakeStore{Store: &Store{failureTTL: ttl}}
 	f.pull = func(context.Context, string) error {
 		f.pulls++
 		f.pulled = f.pullErr == nil
@@ -97,7 +98,7 @@ func (f *fakeStore) getRefresh(name string, dgst digest.Digest, refresh bool) er
 	return err
 }
 
-func TestNotFoundTTL(t *testing.T) {
+func TestFailureTTL(t *testing.T) {
 	f := newFakeStore(time.Minute)
 	f.pullErr = fmt.Errorf("%w: upstream", ErrNotFound)
 	for range 2 {
@@ -109,23 +110,34 @@ func TestNotFoundTTL(t *testing.T) {
 		t.Errorf("%d pulls within the TTL, want 1", f.pulls)
 	}
 
-	f.notFound["docker.io/x/y:1"] = time.Now().Add(-time.Second)
+	f.failed["docker.io/x/y:1"] = remembered{until: time.Now().Add(-time.Second), err: ErrNotFound}
 	f.pullErr = nil
 	f.data = []byte(`{"schemaVersion":2,"config":{},"layers":[]}`)
 	if err := f.get("docker.io/x/y:1", ""); err != nil || f.pulls != 2 {
 		t.Errorf("get after expiry = %v with %d pulls, want a second pull", err, f.pulls)
 	}
-	if _, ok := f.notFound["docker.io/x/y:1"]; ok {
+	if _, ok := f.failed["docker.io/x/y:1"]; ok {
 		t.Error("expired entry kept")
 	}
 
 	f.pullErr = errors.New("dial tcp: i/o timeout")
 	f.pulled = false
 	for range 2 {
-		_ = f.get("docker.io/x/z:1", "")
+		err := f.get("docker.io/x/z:1", "")
+		if err == nil || errors.Is(err, ErrNotFound) || !strings.Contains(err.Error(), "i/o timeout") {
+			t.Fatalf("get = %v, want the timeout, not a not found", err)
+		}
 	}
-	if f.pulls != 4 {
-		t.Errorf("%d pulls, want other errors not cached", f.pulls)
+	if f.pulls != 3 {
+		t.Errorf("%d pulls, want other errors cached within the TTL too", f.pulls)
+	}
+
+	f.pullErr = context.Canceled
+	for range 2 {
+		_ = f.get("docker.io/x/c:1", "")
+	}
+	if f.pulls != 5 {
+		t.Errorf("%d pulls, want a canceled pull not cached", f.pulls)
 	}
 
 	off := newFakeStore(0)
@@ -153,7 +165,7 @@ func TestTagRefresh(t *testing.T) {
 		t.Errorf("%d pulls within the TTL, want 1", f.pulls)
 	}
 
-	f.refreshed[tag] = time.Now().Add(-time.Second)
+	f.refreshed[tag] = remembered{until: time.Now().Add(-time.Second)}
 	if err := f.getRefresh(tag, "", true); err != nil || f.pulls != 2 {
 		t.Errorf("get after expiry = %v with %d pulls, want a second pull", err, f.pulls)
 	}
@@ -203,8 +215,8 @@ func TestTagRefreshFailure(t *testing.T) {
 	if err := f.getRefresh(tag, "", true); err != nil {
 		t.Errorf("get with a local image and a tag gone upstream = %v, want it served", err)
 	}
-	if _, ok := f.notFound[tag]; ok {
-		t.Error("tag with a local image remembered as not found")
+	if _, ok := f.failed[tag]; ok {
+		t.Error("tag with a local image remembered as failed")
 	}
 
 	g := newFakeStore(time.Minute)
@@ -220,21 +232,26 @@ func TestTagRefreshFailure(t *testing.T) {
 	}
 
 	g.pullErr = errors.New("dial tcp: i/o timeout")
-	err := g.getRefresh("docker.io/x/z:1", "", true)
-	if err == nil || errors.Is(err, ErrNotFound) {
-		t.Errorf("get without a local image = %v, want the pull error", err)
+	for range 2 {
+		err := g.getRefresh("docker.io/x/z:1", "", true)
+		if err == nil || errors.Is(err, ErrNotFound) {
+			t.Errorf("get without a local image = %v, want the pull error", err)
+		}
+	}
+	if g.pulls != 2 {
+		t.Errorf("%d pulls, want the other failure remembered too", g.pulls)
 	}
 }
 
-func TestNotFoundSweep(t *testing.T) {
+func TestFailureSweep(t *testing.T) {
 	f := newFakeStore(time.Minute)
-	f.notFound = map[string]time.Time{}
+	f.failed = map[string]remembered{}
 	for i := range maxRemembered {
-		f.notFound[fmt.Sprint(i)] = time.Now().Add(-time.Second)
+		f.failed[fmt.Sprint(i)] = remembered{until: time.Now().Add(-time.Second)}
 	}
-	f.rememberNotFound("new")
-	if len(f.notFound) != 1 {
-		t.Errorf("%d entries after a sweep, want 1", len(f.notFound))
+	f.rememberFailure("new", ErrNotFound)
+	if len(f.failed) != 1 {
+		t.Errorf("%d entries after a sweep, want 1", len(f.failed))
 	}
 }
 

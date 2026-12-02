@@ -39,9 +39,10 @@ type TLS struct {
 type Proxy struct {
 	Default    string              `json:"default"`
 	Registries map[string]Registry `json:"registries"`
-	// NotFoundTTL is how long a ref upstream does not have answers not found
-	// without another pull; 0 disables it.
-	NotFoundTTL Duration `json:"notFoundTTL"`
+	// FailureTTL is how long a ref whose pull failed, because upstream does not
+	// have it or does not answer, answers with that error without another pull;
+	// 0 disables it.
+	FailureTTL Duration `json:"failureTTL"`
 	// TagTTL is how long a tag is served without pulling it again to follow
 	// upstream; 0 pulls it on every request.
 	TagTTL Duration `json:"tagTTL"`
@@ -85,7 +86,7 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	// Set before decoding, as 0 is a valid value that setDefaults cannot tell from unset.
-	c := Config{Proxy: Proxy{NotFoundTTL: Duration(10 * time.Second), TagTTL: Duration(time.Minute)}}
+	c := Config{Proxy: Proxy{FailureTTL: Duration(10 * time.Second), TagTTL: Duration(time.Minute)}}
 	dec := json.NewDecoder(bytes.NewReader(js))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
@@ -127,8 +128,8 @@ func (c *Config) validate() error {
 			return fmt.Errorf("proxy.registries: key %q is not a host name", host)
 		}
 	}
-	if c.Proxy.NotFoundTTL < 0 {
-		return fmt.Errorf("proxy.notFoundTTL: %v is negative", time.Duration(c.Proxy.NotFoundTTL))
+	if c.Proxy.FailureTTL < 0 {
+		return fmt.Errorf("proxy.failureTTL: %v is negative", time.Duration(c.Proxy.FailureTTL))
 	}
 	if c.Proxy.TagTTL < 0 {
 		return fmt.Errorf("proxy.tagTTL: %v is negative", time.Duration(c.Proxy.TagTTL))
