@@ -7,6 +7,35 @@ entries:
       artifacthub.io/operator: "false"
       artifacthub.io/prerelease: "false"
     apiVersion: v2
+    appVersion: 0.3.1
+    created: "2026-12-15T12:53:19.19605064Z"
+    description: OCI registry backed by the containerd of each node, pulling through
+      containerd
+    digest: 1170917fda96c3183d937cb67d8f71535e16dd5991cb1051567f4cc2f9f9899a
+    home: https://github.com/Ruakij/containerd-registry
+    keywords:
+    - containerd
+    - registry
+    - oci
+    - mirror
+    - pull-through
+    kubeVersion: '>=1.26.0-0'
+    maintainers:
+    - name: Ruakij
+      url: https://github.com/Ruakij
+    name: containerd-registry
+    sources:
+    - https://github.com/Ruakij/containerd-registry
+    type: application
+    urls:
+    - https://github.com/Ruakij/containerd-registry/releases/download/v0.3.1/containerd-registry-0.3.1.tgz
+    version: 0.3.1
+  - annotations:
+      artifacthub.io/category: integration-delivery
+      artifacthub.io/license: Apache-2.0
+      artifacthub.io/operator: "false"
+      artifacthub.io/prerelease: "false"
+    apiVersion: v2
     appVersion: 0.3.0
     created: "2026-12-02T07:17:52.993455374Z"
     description: OCI registry backed by the containerd of each node, pulling through
@@ -233,4 +262,4 @@ entries:
     urls:
     - https://github.com/Ruakij/containerd-registry/releases/download/v0.1.0/containerd-registry-0.1.0.tgz
     version: 0.1.0
-generated: "2026-12-02T07:17:52.992913603Z"
+generated: "2026-12-15T12:53:19.195593472Z"
