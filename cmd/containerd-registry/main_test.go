@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -63,6 +65,29 @@ func sndbuf(t *testing.T, c *net.TCPConn) (n int) {
 		t.Error(err)
 	}
 	return n
+}
+
+// Downloads still running when the time is up are cut without failing the exit.
+func TestShutdownCutsRunningRequests(t *testing.T) {
+	running, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		close(running)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+	go func() {
+		if resp, err := http.Get(srv.URL); err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	<-running
+	if err := shutdown(srv.Config, 10*time.Millisecond); err != nil {
+		t.Errorf("shutdown = %v", err)
+	}
 }
 
 type connKey struct{}
@@ -179,5 +204,24 @@ func TestRunKeepsToAllowlist(t *testing.T) {
 		if code, err := get("/v2/docker.io/library/x/manifests/" + dgst.String()); code != want {
 			t.Errorf("manifest from %s = %d, %v, want %d", hosts[dgst], code, err, want)
 		}
+	}
+}
+
+// A pod is killed once its grace period is over, 30s unless the chart sets one.
+func TestShutdownWithinGracePeriod(t *testing.T) {
+	daemonset, err := os.ReadFile("../../charts/containerd-registry/templates/daemonset.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	grace := 30 * time.Second
+	if m := regexp.MustCompile(`terminationGracePeriodSeconds:\s*(.+)`).FindSubmatch(daemonset); m != nil {
+		seconds, err := strconv.Atoi(string(m[1]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		grace = time.Duration(seconds) * time.Second
+	}
+	if shutdownTimeout >= grace {
+		t.Errorf("shutdown takes up to %v of a grace period of %v", shutdownTimeout, grace)
 	}
 }

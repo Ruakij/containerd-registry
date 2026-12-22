@@ -85,12 +85,23 @@ func run(configPath string) error {
 		return err
 	case <-ctx.Done():
 	}
-	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	return shutdown(srv, shutdownTimeout)
+}
+
+// shutdownTimeout leaves room within the 30s grace period of a pod.
+const shutdownTimeout = 25 * time.Second
+
+// shutdown lets running requests finish within timeout and cuts the others,
+// which clients retry like any broken download.
+func shutdown(srv *http.Server, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	if err := srv.Shutdown(shutdown); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
+	err := srv.Shutdown(ctx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		slog.Warn("cutting the requests still running at shutdown")
+		return srv.Close()
 	}
-	return nil
+	return err
 }
 
 // sendBuffer caps the kernel send buffer of a connection. It counts against the
