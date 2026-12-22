@@ -18,6 +18,10 @@ var (
 // Repository name grammar of the OCI distribution spec.
 var nameRe = regexp.MustCompile(`^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$`)
 
+// maxNameLength bounds a requested name with its upstream, which are pulled,
+// logged and remembered. Registries and clients allow 255 characters.
+const maxNameLength = 255
+
 // Repo is a repository on an upstream registry.
 type Repo struct {
 	Host, Path string
@@ -41,6 +45,9 @@ func New(p config.Proxy) *Router {
 // (may be empty) to an upstream repository.
 func (r *Router) Resolve(name, ns string) (Repo, error) {
 	var repo Repo
+	if len(name)+len(ns) > maxNameLength {
+		return Repo{}, fmt.Errorf("%w: longer than %d characters", ErrInvalidName, maxNameLength)
+	}
 	switch first, rest, ok := strings.Cut(name, "/"); {
 	case ns != "":
 		repo = Repo{Host: ns, Path: name}

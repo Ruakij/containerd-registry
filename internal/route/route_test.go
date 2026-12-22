@@ -2,6 +2,7 @@ package route
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/Ruakij/containerd-registry/internal/config"
@@ -59,5 +60,19 @@ func TestResolve(t *testing.T) {
 				t.Errorf("Resolve() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestResolveNameLength(t *testing.T) {
+	r := New(config.Proxy{Default: "docker.io", Registries: map[string]config.Registry{"docker.io": {}}})
+	longest := "org/" + strings.Repeat("a", 255-4)
+	if _, err := r.Resolve(longest, ""); err != nil {
+		t.Errorf("name of %d characters = %v", len(longest), err)
+	}
+	for _, c := range []struct{ name, ns string }{{longest + "a", ""}, {longest, "docker.io"}, {"a", strings.Repeat("a", 1<<20)}} {
+		_, err := r.Resolve(c.name, c.ns)
+		if !errors.Is(err, ErrInvalidName) || len(err.Error()) > 100 {
+			t.Errorf("Resolve of %d+%d characters = %.100v, want a short ErrInvalidName", len(c.name), len(c.ns), err)
+		}
 	}
 }
