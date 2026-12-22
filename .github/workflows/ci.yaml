@@ -26,7 +26,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: gofmt -l cmd | tee /dev/stderr | (! read)
+      - run: gofmt -l . | tee /dev/stderr | (! read)
       - run: go mod tidy -diff
       - run: go vet ./...
       - run: go test -race ./...
