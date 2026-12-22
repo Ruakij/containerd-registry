@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -63,15 +64,11 @@ func run(configPath string) error {
 	}
 	defer func() { _ = st.Close() }()
 
-	srv := &http.Server{
-		Addr: net.JoinHostPort(cfg.HTTP.Address, cfg.HTTP.Port),
-		Handler: server.New(st, router{route.New(cfg.Proxy)}, log, server.Errors{
-			NotFound:        store.ErrNotFound,
-			UnknownUpstream: route.ErrUnknownUpstream,
-			InvalidName:     route.ErrInvalidName,
-		}),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	srv := newServer(net.JoinHostPort(cfg.HTTP.Address, cfg.HTTP.Port), server.New(st, router{route.New(cfg.Proxy)}, log, server.Errors{
+		NotFound:        store.ErrNotFound,
+		UnknownUpstream: route.ErrUnknownUpstream,
+		InvalidName:     route.ErrInvalidName,
+	}))
 	errc := make(chan error, 1)
 	go func() {
 		log.Info("serving", "address", srv.Addr, "version", version)
@@ -93,6 +90,31 @@ func run(configPath string) error {
 		return err
 	}
 	return nil
+}
+
+// sendBuffer caps the kernel send buffer of a connection. It counts against the
+// memory limit of the pod and grows to MiBs per slow client otherwise.
+const sendBuffer = 256 << 10
+
+func newServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ConnState:         capSendBuffer,
+	}
+}
+
+func capSendBuffer(c net.Conn, state http.ConnState) {
+	if state != http.StateNew {
+		return
+	}
+	if t, ok := c.(*tls.Conn); ok {
+		c = t.NetConn()
+	}
+	if t, ok := c.(*net.TCPConn); ok {
+		_ = t.SetWriteBuffer(sendBuffer)
+	}
 }
 
 // router adapts route.Router to the fully qualified name the server works with.

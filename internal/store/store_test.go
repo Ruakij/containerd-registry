@@ -89,7 +89,7 @@ func (f *fakeStore) get(name string, dgst digest.Digest) error {
 }
 
 func (f *fakeStore) getRefresh(name string, dgst digest.Digest, refresh bool) error {
-	_, _, err := f.manifest(context.Background(), name, dgst, refresh, func() (ocispec.Descriptor, []byte, error) {
+	_, _, err := f.manifest(context.Background(), name, dgst, refresh, func() {}, func() (ocispec.Descriptor, []byte, error) {
 		if !f.pulled && !f.local {
 			return ocispec.Descriptor{}, nil, ErrNotFound
 		}
@@ -275,5 +275,31 @@ func TestAttestations(t *testing.T) {
 	}
 	if f.pulls != 1 {
 		t.Errorf("%d pulls, want only the image manifest pulled", f.pulls)
+	}
+}
+
+func TestNothingHeldAcrossPull(t *testing.T) {
+	data := []byte(`{"schemaVersion":2,"manifests":[]}`)
+	// A refresh of a present tag, and a miss after reading found nothing.
+	for _, refresh := range []bool{true, false} {
+		s := &Store{}
+		held, pulls := false, 0
+		s.pull = func(context.Context, string) error {
+			pulls++
+			if held {
+				t.Errorf("manifest held over the pull, refresh %v", refresh)
+			}
+			return nil
+		}
+		_, _, err := s.manifest(context.Background(), "docker.io/x/y:1", "", refresh, func() { held = false }, func() (ocispec.Descriptor, []byte, error) {
+			held = true
+			if !refresh && pulls == 0 {
+				return ocispec.Descriptor{}, nil, ErrNotFound
+			}
+			return describe(ocispec.Descriptor{Digest: digest.FromBytes(data)}, data)
+		})
+		if err != nil || pulls != 1 || !held {
+			t.Errorf("= %v after %d pulls, held %v", err, pulls, held)
+		}
 	}
 }

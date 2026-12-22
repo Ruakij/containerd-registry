@@ -43,6 +43,18 @@ var ErrNotFound = errors.New("not found")
 // the same bytes upstream, so no pull changes that.
 var errNotManifest = fmt.Errorf("%w: not a manifest", ErrNotFound)
 
+// errNoMemory marks a manifest that Memory refused to hold, which says nothing
+// about the image.
+var errNoMemory = errors.New("manifest not held")
+
+// Memory is where Manifest accounts for the manifest bytes it holds: Hold
+// before reading size of them, which may wait or refuse, and Drop once they are
+// discarded.
+type Memory = interface {
+	Hold(size int64) error
+	Drop()
+}
+
 // maxRemembered bounds the failure, refresh and attestation memories.
 const maxRemembered = 10000
 
@@ -101,7 +113,7 @@ func (s *Store) Close() error {
 // docker.io/library/node) at ref, a tag or a digest, pulling the image through
 // CRI when containerd does not have it. A tag is pulled again every tagTTL, so
 // containerd re-resolves it upstream; the local image serves when that fails.
-func (s *Store) Manifest(ctx context.Context, repo, ref string) (ocispec.Descriptor, []byte, error) {
+func (s *Store) Manifest(ctx context.Context, repo, ref string, mem Memory) (ocispec.Descriptor, []byte, error) {
 	ctx = namespaces.WithNamespace(ctx, namespace)
 	name := repo + ":" + ref
 	lookup := func() (ocispec.Descriptor, error) {
@@ -122,7 +134,9 @@ func (s *Store) Manifest(ctx context.Context, repo, ref string) (ocispec.Descrip
 		refresh = false
 		lookup = func() (ocispec.Descriptor, error) { return ocispec.Descriptor{Digest: dgst}, nil }
 	}
-	return s.manifest(ctx, name, dgst, refresh, func() (ocispec.Descriptor, []byte, error) { return s.read(ctx, lookup) })
+	return s.manifest(ctx, name, dgst, refresh, mem.Drop, func() (ocispec.Descriptor, []byte, error) {
+		return s.read(ctx, lookup, mem.Hold)
+	})
 }
 
 // manifest serves name, with dgst set for a digest ref, from read, pulling
@@ -130,15 +144,20 @@ func (s *Store) Manifest(ctx context.Context, repo, ref string) (ocispec.Descrip
 // it within failureTTL. The local read runs first, so an image pulled
 // meanwhile by the kubelet is served. With refresh, a tag is pulled first
 // unless that happened within tagTTL; when that pull fails, the local image is
-// served if there is one.
-func (s *Store) manifest(ctx context.Context, name string, dgst digest.Digest, refresh bool, read func() (ocispec.Descriptor, []byte, error)) (ocispec.Descriptor, []byte, error) {
+// served if there is one. drop discards what read holds, so nothing is held
+// over a pull.
+func (s *Store) manifest(ctx context.Context, name string, dgst digest.Digest, refresh bool, drop func(), read func() (ocispec.Descriptor, []byte, error)) (ocispec.Descriptor, []byte, error) {
 	pulled := false
 	if refresh && s.skipPull(name, dgst) == nil && s.refreshDue(name) {
 		pulled = true
+		drop()
 		pullErr := s.pull(ctx, name)
 		s.rememberRefresh(name)
 		if pullErr != nil {
 			desc, data, err := read()
+			if errors.Is(err, errNoMemory) {
+				return ocispec.Descriptor{}, nil, err
+			}
 			if err != nil {
 				s.rememberFailure(name, pullErr)
 				return ocispec.Descriptor{}, nil, pullErr
@@ -153,6 +172,7 @@ func (s *Store) manifest(ctx context.Context, name string, dgst digest.Digest, r
 		if skip := s.skipPull(name, dgst); skip != nil {
 			return ocispec.Descriptor{}, nil, skip
 		}
+		drop()
 		if err := s.pull(ctx, name); err != nil {
 			s.rememberFailure(name, err)
 			return ocispec.Descriptor{}, nil, err
@@ -261,7 +281,7 @@ func (s *Store) rememberAttestations(mediaType string, data []byte) {
 	}
 }
 
-func (s *Store) read(ctx context.Context, lookup func() (ocispec.Descriptor, error)) (ocispec.Descriptor, []byte, error) {
+func (s *Store) read(ctx context.Context, lookup func() (ocispec.Descriptor, error), hold func(size int64) error) (ocispec.Descriptor, []byte, error) {
 	desc, err := lookup()
 	if err != nil {
 		return ocispec.Descriptor{}, nil, err
@@ -273,6 +293,9 @@ func (s *Store) read(ctx context.Context, lookup func() (ocispec.Descriptor, err
 	}
 	if info.Size > maxManifestSize {
 		return ocispec.Descriptor{}, nil, fmt.Errorf("%w: %s is %d bytes, too large", errNotManifest, desc.Digest, info.Size)
+	}
+	if err := hold(info.Size); err != nil {
+		return ocispec.Descriptor{}, nil, fmt.Errorf("%w: %w", errNoMemory, err)
 	}
 	data, err := readManifest(ctx, cs, ocispec.Descriptor{Digest: desc.Digest, Size: info.Size})
 	if err != nil {

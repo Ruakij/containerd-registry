@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,6 +22,18 @@ type contentStore struct {
 	*Store
 	cs    content.Store
 	pulls int
+	reads int
+}
+
+// countingStore counts the content opened for reading.
+type countingStore struct {
+	content.Store
+	reads *int
+}
+
+func (c countingStore) ReaderAt(ctx context.Context, desc ocispec.Descriptor) (content.ReaderAt, error) {
+	*c.reads++
+	return c.Store.ReaderAt(ctx, desc)
 }
 
 func newContentStore(t *testing.T) *contentStore {
@@ -29,11 +42,12 @@ func newContentStore(t *testing.T) *contentStore {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := client.New("", client.WithServices(client.WithContentStore(cs)))
+	s := &contentStore{cs: cs}
+	c, err := client.New("", client.WithServices(client.WithContentStore(countingStore{cs, &s.reads})))
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &contentStore{Store: &Store{client: c}, cs: cs}
+	s.Store = &Store{client: c}
 	s.pull = func(context.Context, string) error {
 		s.pulls++
 		return nil
@@ -51,9 +65,26 @@ func (s *contentStore) put(t *testing.T, data string, labels map[string]string) 
 }
 
 func (s *contentStore) byDigest(repo string, dgst digest.Digest) ([]byte, error) {
-	_, data, err := s.Manifest(context.Background(), repo, dgst.String())
+	_, data, err := s.Manifest(context.Background(), repo, dgst.String(), &memory{})
 	return data, err
 }
+
+// memory records what Manifest holds, or refuses to hold it.
+type memory struct {
+	refuse error
+	sizes  []int64
+	held   bool
+}
+
+func (m *memory) Hold(size int64) error {
+	if m.refuse != nil {
+		return m.refuse
+	}
+	m.sizes, m.held = append(m.sizes, size), true
+	return nil
+}
+
+func (m *memory) Drop() { m.held = false }
 
 type labelStore map[digest.Digest]map[string]string
 
@@ -92,5 +123,28 @@ func TestNotAManifest(t *testing.T) {
 	want := ` {"schemaVersion":2,"manifests":[]}`
 	if data, err := s.byDigest("docker.io/library/x", s.put(t, want, nil)); err != nil || string(data) != want {
 		t.Errorf("index = %q, %v", data, err)
+	}
+}
+
+func TestManifestHeldBeforeRead(t *testing.T) {
+	s := newContentStore(t)
+	const data = `{"schemaVersion":2,"manifests":[]}`
+	dgst := s.put(t, data, nil)
+
+	refused := errors.New("no slot")
+	mem := &memory{refuse: refused}
+	if _, got, err := s.Manifest(context.Background(), "docker.io/library/x", dgst.String(), mem); !errors.Is(err, refused) || got != nil {
+		t.Errorf("refused manifest = %q, %v", got, err)
+	}
+	if s.reads != 0 || s.pulls != 0 {
+		t.Errorf("%d reads and %d pulls of a refused manifest, want none", s.reads, s.pulls)
+	}
+
+	mem = &memory{}
+	if _, _, err := s.Manifest(context.Background(), "docker.io/library/x", dgst.String(), mem); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(mem.sizes, []int64{int64(len(data))}) || !mem.held {
+		t.Errorf("held %v, still %v, want %d bytes held until sent", mem.sizes, mem.held, len(data))
 	}
 }

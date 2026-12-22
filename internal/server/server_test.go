@@ -50,7 +50,7 @@ func (f *fakeRouter) Resolve(name, ns string) (string, error) {
 
 type fakeStore struct{ repo, ref string }
 
-func (f *fakeStore) Manifest(_ context.Context, repo, ref string) (ocispec.Descriptor, []byte, error) {
+func (f *fakeStore) Manifest(_ context.Context, repo, ref string, _ Memory) (ocispec.Descriptor, []byte, error) {
 	f.repo, f.ref = repo, ref
 	switch ref {
 	case "latest", manifestDigest.String():

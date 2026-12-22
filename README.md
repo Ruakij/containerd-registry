@@ -95,6 +95,14 @@ storage:
     address: /run/containerd/containerd.sock
 ```
 
+- At most 2 manifests over 256 KiB are sent at once. Blobs and smaller
+  manifests are not limited.
+- A manifest request over the limit waits up to 5 seconds for a free slot and
+  then gets 429, which containerd retries. With 512 requests waiting, further
+  ones get 429 at once.
+- A client below about 50 KB/s can be cut off. It has 10 seconds to take each
+  256 KiB.
+
 Unknown keys are rejected. Endpoints, mirrors, TLS and credentials of the
 upstreams belong in the registry config of the node.
 
