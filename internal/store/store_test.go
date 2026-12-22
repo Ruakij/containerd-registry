@@ -4,14 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
 func TestMediaType(t *testing.T) {
@@ -243,6 +248,31 @@ func TestTagRefreshFailure(t *testing.T) {
 	}
 }
 
+// A hung upstream holds a request only for refreshWait when the image is here.
+func TestTagRefreshHung(t *testing.T) {
+	f := newFakeStore(time.Minute)
+	f.tagTTL = time.Minute
+	f.refreshWait = 10 * time.Millisecond
+	f.local = true
+	f.data = []byte(`{"schemaVersion":2,"config":{},"layers":[]}`)
+	release := time.After(5 * time.Second)
+	f.pull = func(ctx context.Context, _ string) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-release:
+			return errors.New("the request waited for the pull")
+		}
+	}
+	start := time.Now()
+	if err := f.getRefresh("docker.io/x/y:1", "", true); err != nil {
+		t.Fatalf("get with a local image = %v", err)
+	}
+	if waited := time.Since(start); waited > 2*time.Second {
+		t.Errorf("waited %v, want about refreshWait", waited)
+	}
+}
+
 func TestFailureSweep(t *testing.T) {
 	f := newFakeStore(time.Minute)
 	f.failed = map[string]remembered{}
@@ -301,5 +331,92 @@ func TestNothingHeldAcrossPull(t *testing.T) {
 		if err != nil || pulls != 1 || !held {
 			t.Errorf("= %v after %d pulls, held %v", err, pulls, held)
 		}
+	}
+}
+
+func TestRefusedManifestSaysNothingAboutImage(t *testing.T) {
+	data := []byte(`{"schemaVersion":2,"manifests":[]}`)
+	// Refused before the refresh pull, and after it failed.
+	for okReads := range 2 {
+		s := &Store{failureTTL: time.Minute}
+		pulls, reads := 0, 0
+		s.pull = func(context.Context, string) error {
+			pulls++
+			return errors.New("upstream down")
+		}
+		_, _, err := s.manifest(context.Background(), "docker.io/x/y:1", "", true, func() {}, func() (ocispec.Descriptor, []byte, error) {
+			if reads++; reads > okReads {
+				return ocispec.Descriptor{}, nil, errNoMemory
+			}
+			return describe(ocispec.Descriptor{Digest: digest.FromBytes(data)}, data)
+		})
+		if !errors.Is(err, errNoMemory) || pulls != okReads || len(s.failed) != 0 {
+			t.Errorf("= %v after %d pulls with %d failures remembered", err, pulls, len(s.failed))
+		}
+	}
+}
+
+type fakeCRI struct {
+	runtime.UnimplementedImageServiceServer
+	pull func(ctx context.Context)
+}
+
+func (*fakeCRI) ImageFsInfo(context.Context, *runtime.ImageFsInfoRequest) (*runtime.ImageFsInfoResponse, error) {
+	return &runtime.ImageFsInfoResponse{}, nil
+}
+
+func (f *fakeCRI) PullImage(ctx context.Context, _ *runtime.PullImageRequest) (*runtime.PullImageResponse, error) {
+	f.pull(ctx)
+	return &runtime.PullImageResponse{}, nil
+}
+
+func TestNew(t *testing.T) {
+	// Not t.TempDir, whose path can exceed the limit of a socket address.
+	dir, err := os.MkdirTemp("", "cri")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	l, err := net.Listen("unix", filepath.Join(dir, "sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, release, cancelled := make(chan struct{}), make(chan struct{}), make(chan bool, 1)
+	srv := grpc.NewServer()
+	runtime.RegisterImageServiceServer(srv, &fakeCRI{pull: func(ctx context.Context) {
+		close(started)
+		select {
+		case <-ctx.Done():
+			cancelled <- true
+		case <-release:
+			cancelled <- false
+		}
+	}})
+	go func() { _ = srv.Serve(l) }()
+	defer srv.Stop()
+
+	s, err := New(context.Background(), l.Addr().String(), nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.refreshWait != 10*time.Second {
+		t.Errorf("a refresh is waited for %v, want 10s", s.refreshWait)
+	}
+
+	// A request that gives up leaves the pull running, for the others that
+	// wait on it.
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-started
+		cancel()
+	}()
+	if err := s.pull(ctx, "docker.io/library/x:1"); !errors.Is(err, context.Canceled) {
+		t.Errorf("pull of a request that gave up = %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	if <-cancelled {
+		t.Error("pull cancelled with its request")
 	}
 }

@@ -74,6 +74,9 @@ type Store struct {
 	pull       func(ctx context.Context, ref string) error
 	failureTTL time.Duration
 	tagTTL     time.Duration
+	// refreshWait is how long a request waits for a refresh when the local image
+	// can answer it. containerd takes 60s to give up on a hung upstream.
+	refreshWait time.Duration
 
 	mu sync.Mutex
 	// failed maps repo:tag and repo@digest refs whose pull failed to the time
@@ -107,7 +110,7 @@ func New(ctx context.Context, address string, allowed func(host string) bool, fa
 		c.Close()
 		return nil, fmt.Errorf("CRI image service at %s: %w", address, err)
 	}
-	s := &Store{client: c, cri: cri, allowed: allowed, failureTTL: failureTTL, tagTTL: tagTTL}
+	s := &Store{client: c, cri: cri, allowed: allowed, failureTTL: failureTTL, tagTTL: tagTTL, refreshWait: 10 * time.Second}
 	s.pull = s.criPull
 	return s, nil
 }
@@ -151,15 +154,26 @@ func (s *Store) Manifest(ctx context.Context, repo, ref string, mem Memory) (oci
 // it on a miss unless it is a known attestation manifest or upstream lacked
 // it within failureTTL. The local read runs first, so an image pulled
 // meanwhile by the kubelet is served. With refresh, a tag is pulled first
-// unless that happened within tagTTL; when that pull fails, the local image is
-// served if there is one. drop discards what read holds, so nothing is held
-// over a pull.
+// unless that happened within tagTTL; when that pull fails, or takes longer
+// than refreshWait, the local image is served if there is one. drop discards
+// what read holds, so nothing is held over a pull.
 func (s *Store) manifest(ctx context.Context, name string, dgst digest.Digest, refresh bool, drop func(), read func() (ocispec.Descriptor, []byte, error)) (ocispec.Descriptor, []byte, error) {
 	pulled := false
 	if refresh && s.skipPull(name, dgst) == nil && s.refreshDue(name) {
 		pulled = true
+		pullCtx := ctx
+		_, _, err := read()
+		if errors.Is(err, errNoMemory) {
+			return ocispec.Descriptor{}, nil, err
+		}
 		drop()
-		pullErr := s.pull(ctx, name)
+		if err == nil {
+			// The pull goes on after the wait and updates the image.
+			var cancel context.CancelFunc
+			pullCtx, cancel = context.WithTimeout(ctx, s.refreshWait)
+			defer cancel()
+		}
+		pullErr := s.pull(pullCtx, name)
 		s.rememberRefresh(name)
 		if pullErr != nil {
 			desc, data, err := read()

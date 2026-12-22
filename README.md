@@ -126,8 +126,8 @@ upstreams belong in the registry config of the node.
    checked against the digest.
 3. A tag is pulled with the CRI `PullImage` before it is looked up, at most
    every `proxy.tagTTL` per tag, so containerd resolves it upstream again with
-   the registry config of the node. When that pull fails, the image already on
-   the node is served.
+   the registry config of the node. When that pull fails, or takes over 10
+   seconds, the image already on the node is served.
 4. A miss is pulled with the CRI `PullImage` too, and looked up again. A ref
    upstream lacked or failed within `proxy.failureTTL`, and the attestation manifests
    listed in served indexes, answer 404 without a pull.
