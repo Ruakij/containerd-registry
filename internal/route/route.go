@@ -39,7 +39,20 @@ type Router struct {
 }
 
 func New(p config.Proxy) *Router {
-	return &Router{defaultHost: p.Default, registries: p.Registries}
+	registries := map[string]config.Registry{}
+	for host, reg := range p.Registries {
+		registries[canonicalHost(host)] = reg
+	}
+	return &Router{defaultHost: p.Default, registries: registries}
+}
+
+// canonicalHost maps the aliases of Docker Hub to the name containerd uses.
+func canonicalHost(host string) string {
+	switch host {
+	case "registry-1.docker.io", "index.docker.io":
+		return "docker.io"
+	}
+	return host
 }
 
 // Allows says whether a registry with this host name, without port, is in
@@ -73,10 +86,7 @@ func (r *Router) Resolve(name, ns string) (Repo, error) {
 	if !nameRe.MatchString(repo.Path) {
 		return Repo{}, fmt.Errorf("%w: %q", ErrInvalidName, name)
 	}
-	switch repo.Host {
-	case "registry-1.docker.io", "index.docker.io":
-		repo.Host = "docker.io"
-	}
+	repo.Host = canonicalHost(repo.Host)
 	if repo.Host == "docker.io" && !strings.Contains(repo.Path, "/") {
 		repo.Path = "library/" + repo.Path
 	}

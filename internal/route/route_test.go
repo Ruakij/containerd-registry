@@ -85,3 +85,12 @@ func TestAllows(t *testing.T) {
 		}
 	}
 }
+
+func TestDockerHubAliasKey(t *testing.T) {
+	for _, alias := range []string{"registry-1.docker.io", "index.docker.io"} {
+		r := New(config.Proxy{Default: alias, Registries: map[string]config.Registry{alias: {}}})
+		if repo, err := r.Resolve("node", ""); err != nil || repo.String() != "docker.io/library/node" || !r.Allows("docker.io") {
+			t.Errorf("with key %s: Resolve = %v, %v, Allows docker.io %v", alias, repo, err, r.Allows("docker.io"))
+		}
+	}
+}
