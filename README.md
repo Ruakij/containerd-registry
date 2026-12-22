@@ -23,6 +23,12 @@ registry holds the socket, and clients such as dind get registry operations.
 
 - Pull-through for the upstreams listed in the config; any other answers 404,
   so clients cannot make the node pull from arbitrary registries.
+- Manifests and image configs on the node that containerd records as pulled
+  only from other registries answer 404 by digest too. Layers, and content
+  without that record, such as imported images, are served to a client that
+  knows the digest. The record names a registry without its port. The list is
+  no access control against someone who can publish on an allowed registry and
+  knows the digest.
 - Pulls through the CRI image service: mirrors, rewrites, credentials and
   Spegel from the registry config of the node apply, and the images are
   labelled and garbage collected like any image kubelet pulled.

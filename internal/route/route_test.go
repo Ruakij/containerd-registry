@@ -76,3 +76,12 @@ func TestResolveNameLength(t *testing.T) {
 		}
 	}
 }
+
+func TestAllows(t *testing.T) {
+	r := New(config.Proxy{Registries: map[string]config.Registry{"docker.io": {}, "registry.local:5000": {}}})
+	for host, want := range map[string]bool{"docker.io": true, "registry.local": true, "ghcr.io": false, "": false} {
+		if got := r.Allows(host); got != want {
+			t.Errorf("Allows(%q) = %v, want %v", host, got, want)
+		}
+	}
+}

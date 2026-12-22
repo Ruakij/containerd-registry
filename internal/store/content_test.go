@@ -49,7 +49,8 @@ func newContentStore(t *testing.T) *contentStore {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.Store = &Store{client: c}
+	allowed := func(host string) bool { return host == "docker.io" }
+	s.Store = &Store{client: c, allowed: allowed}
 	s.pull = func(context.Context, string) error {
 		s.pulls++
 		return nil
@@ -190,4 +191,40 @@ func TestIncompleteAfterPull(t *testing.T) {
 	if s.pulls != 1 {
 		t.Errorf("%d pulls, want 1", s.pulls)
 	}
+}
+
+func TestAllowlistByDigest(t *testing.T) {
+	const key = "containerd.io/distribution.source."
+	docker := map[string]string{key + "docker.io": "library/x"}
+	ghcr := map[string]string{key + "ghcr.io": "corp/secret"}
+	both := map[string]string{key + "ghcr.io": "corp/x", key + "docker.io": "library/x"}
+	s := newContentStore(t)
+
+	for i, c := range []struct {
+		labels  map[string]string
+		allowed bool
+	}{{docker, true}, {both, true}, {nil, true}, {ghcr, false}} {
+		manifest := s.put(t, fmt.Sprintf(`{"layers":[],"n":%d}`, i), c.labels)
+		config := s.put(t, fmt.Sprintf(`{"config":{},"n":%d}`, i), c.labels)
+		_, errManifest := s.byDigest("docker.io/library/x", manifest)
+		_, rc, errConfig := s.Blob(context.Background(), config)
+		if errConfig == nil {
+			rc.Close()
+		}
+		for what, err := range map[string]error{"manifest": errManifest, "config": errConfig} {
+			if c.allowed && err != nil || !c.allowed && !errors.Is(err, ErrNotFound) {
+				t.Errorf("%s with %v = %v, want allowed %v", what, c.labels, err, c.allowed)
+			}
+		}
+	}
+	if s.pulls != 1 {
+		t.Errorf("%d pulls, want 1 that asks the allowed upstream for the refused manifest", s.pulls)
+	}
+
+	// A layer shared with an unpacked image keeps only the first record.
+	_, rc, err := s.Blob(context.Background(), s.put(t, "\x1f\x8bshared", ghcr))
+	if err != nil {
+		t.Fatalf("layer = %v, want it served", err)
+	}
+	rc.Close()
 }

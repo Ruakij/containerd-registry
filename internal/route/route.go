@@ -4,6 +4,7 @@ package route
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -39,6 +40,17 @@ type Router struct {
 
 func New(p config.Proxy) *Router {
 	return &Router{defaultHost: p.Default, registries: p.Registries}
+}
+
+// Allows says whether a registry with this host name, without port, is in
+// proxy.registries.
+func (r *Router) Allows(host string) bool {
+	for reg := range r.registries {
+		if (&url.URL{Host: reg}).Hostname() == host {
+			return true
+		}
+	}
+	return false
 }
 
 // Resolve maps the repository name of a request and containerd's ?ns= value

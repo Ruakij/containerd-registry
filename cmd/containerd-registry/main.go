@@ -58,13 +58,14 @@ func run(configPath string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	st, err := store.New(ctx, cfg.Storage.Containerd.Address, time.Duration(cfg.Proxy.FailureTTL), time.Duration(cfg.Proxy.TagTTL))
+	routes := route.New(cfg.Proxy)
+	st, err := store.New(ctx, cfg.Storage.Containerd.Address, routes.Allows, time.Duration(cfg.Proxy.FailureTTL), time.Duration(cfg.Proxy.TagTTL))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = st.Close() }()
 
-	srv := newServer(net.JoinHostPort(cfg.HTTP.Address, cfg.HTTP.Port), server.New(st, router{route.New(cfg.Proxy)}, log, server.Errors{
+	srv := newServer(net.JoinHostPort(cfg.HTTP.Address, cfg.HTTP.Port), server.New(st, router{routes}, log, server.Errors{
 		NotFound:        store.ErrNotFound,
 		UnknownUpstream: route.ErrUnknownUpstream,
 		InvalidName:     route.ErrInvalidName,

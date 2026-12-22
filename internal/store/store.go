@@ -17,6 +17,7 @@ import (
 
 	"github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/content"
+	"github.com/containerd/containerd/v2/pkg/labels"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/errdefs"
 	"github.com/opencontainers/go-digest"
@@ -67,6 +68,8 @@ type Store struct {
 	client *client.Client
 	cri    runtime.ImageServiceClient
 	pulls  singleflight.Group
+	// allowed says whether a registry host is in the allowlist.
+	allowed func(host string) bool
 	// pull is criPull, replaced in tests.
 	pull       func(ctx context.Context, ref string) error
 	failureTTL time.Duration
@@ -85,10 +88,11 @@ type Store struct {
 }
 
 // New connects to the containerd socket at address, which serves both the
-// containerd and the CRI API. A ref whose pull found nothing answers not
+// containerd and the CRI API. Manifests and image configs pulled only from
+// registry hosts that allowed rejects are not served. A ref whose pull found nothing answers not
 // the same error without another pull for failureTTL. A tag is pulled again to
 // follow upstream at most every tagTTL.
-func New(ctx context.Context, address string, failureTTL, tagTTL time.Duration) (*Store, error) {
+func New(ctx context.Context, address string, allowed func(host string) bool, failureTTL, tagTTL time.Duration) (*Store, error) {
 	c, err := client.New(address, client.WithDefaultNamespace(namespace))
 	if err != nil {
 		return nil, fmt.Errorf("connect to containerd at %s: %w", address, err)
@@ -103,7 +107,7 @@ func New(ctx context.Context, address string, failureTTL, tagTTL time.Duration) 
 		c.Close()
 		return nil, fmt.Errorf("CRI image service at %s: %w", address, err)
 	}
-	s := &Store{client: c, cri: cri, failureTTL: failureTTL, tagTTL: tagTTL}
+	s := &Store{client: c, cri: cri, allowed: allowed, failureTTL: failureTTL, tagTTL: tagTTL}
 	s.pull = s.criPull
 	return s, nil
 }
@@ -300,6 +304,10 @@ func (s *Store) read(ctx context.Context, lookup func() (ocispec.Descriptor, err
 	if err != nil {
 		return ocispec.Descriptor{}, nil, mapErr(err)
 	}
+	// A pull of the requested ref, if its upstream has it, records that one.
+	if !s.sourceAllowed(info.Labels) {
+		return ocispec.Descriptor{}, nil, fmt.Errorf("%w: %s is from a registry not in proxy.registries", ErrNotFound, desc.Digest)
+	}
 	if info.Size > maxManifestSize {
 		return ocispec.Descriptor{}, nil, fmt.Errorf("%w: %s is %d bytes, too large", errNotManifest, desc.Digest, info.Size)
 	}
@@ -329,11 +337,9 @@ func readManifest(ctx context.Context, cs content.Provider, desc ocispec.Descrip
 		return nil, nil, err
 	}
 	defer ra.Close()
-	head := make([]byte, min(desc.Size, 64))
-	if _, err := ra.ReadAt(head, 0); err != nil && !errors.Is(err, io.EOF) {
+	if ok, err := isJSON(ra); err != nil {
 		return nil, nil, err
-	}
-	if !bytes.HasPrefix(bytes.TrimLeft(head, " \t\r\n"), []byte("{")) {
+	} else if !ok {
 		return nil, nil, errNotManifest
 	}
 	data, err := io.ReadAll(content.NewReader(ra))
@@ -357,6 +363,32 @@ func readManifest(ctx context.Context, cs content.Provider, desc ocispec.Descrip
 		blobs = append(blobs, *m.Config)
 	}
 	return data, blobs, nil
+}
+
+// isJSON says whether the content begins as a JSON object, as manifests and
+// image configs do and layers do not.
+func isJSON(ra content.ReaderAt) (bool, error) {
+	head := make([]byte, min(ra.Size(), 64))
+	if _, err := ra.ReadAt(head, 0); err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	return bytes.HasPrefix(bytes.TrimLeft(head, " \t\r\n"), []byte("{")), nil
+}
+
+// sourceAllowed says whether the allowlist covers content with these labels.
+// containerd records the registries content was pulled from, by host name
+// without port. Content without a record, such as an imported image, passes.
+func (s *Store) sourceAllowed(info map[string]string) bool {
+	recorded := false
+	for key := range info {
+		if host, ok := strings.CutPrefix(key, labels.LabelDistributionSource+"."); ok {
+			if s.allowed(host) {
+				return true
+			}
+			recorded = true
+		}
+	}
+	return !recorded
 }
 
 // describe completes desc for data, after checking that data is the content of desc.Digest.
@@ -443,12 +475,28 @@ func mapErr(err error) error {
 // image GC) cuts the stream, and the client retries as after any broken pull.
 func (s *Store) Blob(ctx context.Context, dgst digest.Digest) (ocispec.Descriptor, io.ReadSeekCloser, error) {
 	ctx = namespaces.WithNamespace(ctx, namespace)
-	desc := ocispec.Descriptor{MediaType: "application/octet-stream", Digest: dgst}
-	ra, err := s.client.ContentStore().ReaderAt(ctx, desc)
+	cs := s.client.ContentStore()
+	info, err := cs.Info(ctx, dgst)
 	if err != nil {
 		return ocispec.Descriptor{}, nil, mapErr(err)
 	}
-	desc.Size = ra.Size()
+	desc := ocispec.Descriptor{MediaType: "application/octet-stream", Digest: dgst, Size: info.Size}
+	ra, err := cs.ReaderAt(ctx, desc)
+	if err != nil {
+		return ocispec.Descriptor{}, nil, mapErr(err)
+	}
+	// The record of a layer is incomplete: a pull does not fetch, and so does
+	// not record, a layer already unpacked for another image. A config is
+	// recorded by every pull, so it follows the allowlist.
+	if !s.sourceAllowed(info.Labels) {
+		if config, err := isJSON(ra); err != nil || config {
+			ra.Close()
+			if err == nil {
+				err = fmt.Errorf("%w: %s is from a registry not in proxy.registries", ErrNotFound, dgst)
+			}
+			return ocispec.Descriptor{}, nil, err
+		}
+	}
 	return desc, readSeekCloser{io.NewSectionReader(ra, 0, ra.Size()), ra}, nil
 }
 
