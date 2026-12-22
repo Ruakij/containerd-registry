@@ -43,6 +43,10 @@ var ErrNotFound = errors.New("not found")
 // the same bytes upstream, so no pull changes that.
 var errNotManifest = fmt.Errorf("%w: not a manifest", ErrNotFound)
 
+// errIncomplete marks a manifest whose blobs are not all there, as while it is
+// being pulled. A pull fetches them, or joins the one that does.
+var errIncomplete = fmt.Errorf("%w: incomplete image", ErrNotFound)
+
 // errNoMemory marks a manifest that Memory refused to hold, which says nothing
 // about the image.
 var errNoMemory = errors.New("manifest not held")
@@ -297,41 +301,57 @@ func (s *Store) read(ctx context.Context, lookup func() (ocispec.Descriptor, err
 	if err := hold(info.Size); err != nil {
 		return ocispec.Descriptor{}, nil, fmt.Errorf("%w: %w", errNoMemory, err)
 	}
-	data, err := readManifest(ctx, cs, ocispec.Descriptor{Digest: desc.Digest, Size: info.Size})
+	data, blobs, err := readManifest(ctx, cs, ocispec.Descriptor{Digest: desc.Digest, Size: info.Size})
 	if err != nil {
 		return ocispec.Descriptor{}, nil, fmt.Errorf("read %s: %w", desc.Digest, mapErr(err))
+	}
+	for _, b := range blobs {
+		if _, err := cs.Info(ctx, b.Digest); errdefs.IsNotFound(err) {
+			return ocispec.Descriptor{}, nil, fmt.Errorf("%w: %s lacks blob %s", errIncomplete, desc.Digest, b.Digest)
+		} else if err != nil {
+			return ocispec.Descriptor{}, nil, fmt.Errorf("blob %s of %s: %w", b.Digest, desc.Digest, err)
+		}
 	}
 	return describe(desc, data)
 }
 
-// readManifest returns the content of desc if it is a manifest or index. A layer
-// is refused by its first bytes, so it is never held in memory.
-func readManifest(ctx context.Context, cs content.Provider, desc ocispec.Descriptor) ([]byte, error) {
+// readManifest returns the content of desc if it is a manifest or index, and the
+// blobs a manifest consists of. A layer is refused by its first bytes, so it is
+// never held in memory.
+func readManifest(ctx context.Context, cs content.Provider, desc ocispec.Descriptor) ([]byte, []ocispec.Descriptor, error) {
 	ra, err := cs.ReaderAt(ctx, desc)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer ra.Close()
 	head := make([]byte, min(desc.Size, 64))
 	if _, err := ra.ReadAt(head, 0); err != nil && !errors.Is(err, io.EOF) {
-		return nil, err
+		return nil, nil, err
 	}
 	if !bytes.HasPrefix(bytes.TrimLeft(head, " \t\r\n"), []byte("{")) {
-		return nil, errNotManifest
+		return nil, nil, errNotManifest
 	}
 	data, err := io.ReadAll(content.NewReader(ra))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	// Image configs and other JSON blobs have neither field.
+	// Image configs and other JSON blobs have neither layers nor manifests.
 	var m struct {
-		Layers    json.RawMessage `json:"layers"`
-		Manifests json.RawMessage `json:"manifests"`
+		Config    *ocispec.Descriptor `json:"config"`
+		Layers    json.RawMessage     `json:"layers"`
+		Manifests json.RawMessage     `json:"manifests"`
 	}
 	if err := json.Unmarshal(data, &m); err != nil || (m.Layers == nil && m.Manifests == nil) {
-		return nil, errNotManifest
+		return nil, nil, errNotManifest
 	}
-	return data, nil
+	var blobs []ocispec.Descriptor
+	if m.Layers != nil && json.Unmarshal(m.Layers, &blobs) != nil {
+		return nil, nil, errNotManifest
+	}
+	if m.Config != nil {
+		blobs = append(blobs, *m.Config)
+	}
+	return data, blobs, nil
 }
 
 // describe completes desc for data, after checking that data is the content of desc.Digest.

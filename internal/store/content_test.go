@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -120,9 +121,10 @@ func TestNotAManifest(t *testing.T) {
 		t.Errorf("%d pulls for content that is there, want none", s.pulls)
 	}
 
-	want := ` {"schemaVersion":2,"manifests":[]}`
-	if data, err := s.byDigest("docker.io/library/x", s.put(t, want, nil)); err != nil || string(data) != want {
-		t.Errorf("index = %q, %v", data, err)
+	for _, want := range []string{` {"schemaVersion":2,"manifests":[]}`, `{"schemaVersion":2,"layers":null}`} {
+		if data, err := s.byDigest("docker.io/library/x", s.put(t, want, nil)); err != nil || string(data) != want {
+			t.Errorf("%s = %q, %v", want, data, err)
+		}
 	}
 }
 
@@ -146,5 +148,29 @@ func TestManifestHeldBeforeRead(t *testing.T) {
 	}
 	if !slices.Equal(mem.sizes, []int64{int64(len(data))}) || !mem.held {
 		t.Errorf("held %v, still %v, want %d bytes held until sent", mem.sizes, mem.held, len(data))
+	}
+}
+
+func TestIncompleteImage(t *testing.T) {
+	const config, layer = `{"config":{}}`, "\x1f\x8blayer"
+	manifest := fmt.Sprintf(`{"config":{"digest":%q},"layers":[{"digest":%q}]}`, digest.FromString(config), digest.FromString(layer))
+	for name, present := range map[string]string{"layer": layer, "config": config} {
+		s := newContentStore(t)
+		dgst := s.put(t, manifest, nil)
+		s.put(t, present, nil)
+		if _, err := s.byDigest("docker.io/library/x", dgst); !errors.Is(err, ErrNotFound) || s.pulls != 1 {
+			t.Errorf("with only the %s = %v after %d pulls, want ErrNotFound after 1", name, err, s.pulls)
+		}
+		complete := func() {
+			s.put(t, config, nil)
+			s.put(t, layer, nil)
+		}
+		s.pull = func(context.Context, string) error {
+			complete()
+			return nil
+		}
+		if data, err := s.byDigest("docker.io/library/x", dgst); err != nil || string(data) != manifest {
+			t.Errorf("with only the %s, after a pull that completes it = %q, %v", name, data, err)
+		}
 	}
 }
