@@ -1,5 +1,8 @@
 {{- $config := deepCopy .Values.config -}}
 {{- $_ := mustMergeOverwrite $config (dict "storage" (dict "containerd" (dict "address" .Values.containerdSocket))) -}}
+{{- if (.Values.tls).existingSecret -}}
+{{- $_ := mustMergeOverwrite $config (dict "http" (dict "tls" (dict "cert" "/etc/containerd-registry/tls/tls.crt" "key" "/etc/containerd-registry/tls/tls.key"))) -}}
+{{- end -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:

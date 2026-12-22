@@ -11,6 +11,10 @@
 {{- end -}}
 {{- end -}}
 
+{{- define "containerd-registry.scheme" -}}
+{{- ternary "https" "http" (or (not (empty (.Values.tls).existingSecret)) (not (empty .Values.config.http.tls))) -}}
+{{- end -}}
+
 {{- define "containerd-registry.labels" -}}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
 {{ include "containerd-registry.selectorLabels" . }}

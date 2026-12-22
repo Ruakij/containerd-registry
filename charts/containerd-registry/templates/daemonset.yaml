@@ -54,10 +54,12 @@ spec:
             httpGet:
               path: /healthz
               port: http
+              scheme: {{ include "containerd-registry.scheme" . | upper }}
           livenessProbe:
             httpGet:
               path: /healthz
               port: http
+              scheme: {{ include "containerd-registry.scheme" . | upper }}
           securityContext:
             # The containerd socket is owned by root, and connecting as its
             # owner needs no capabilities.
@@ -76,6 +78,11 @@ spec:
               mountPath: /etc/containerd-registry/config.yml
               subPath: config.yml
               readOnly: true
+            {{- if (.Values.tls).existingSecret }}
+            - name: tls
+              mountPath: /etc/containerd-registry/tls
+              readOnly: true
+            {{- end }}
             # The directory, not the socket: a file bind mount stays on the inode
             # of the socket containerd had when the pod started, and every
             # containerd restart replaces it.
@@ -85,6 +92,11 @@ spec:
         - name: config
           configMap:
             name: {{ include "containerd-registry.fullname" . }}
+        {{- with (.Values.tls).existingSecret }}
+        - name: tls
+          secret:
+            secretName: {{ . }}
+        {{- end }}
         - name: containerd
           hostPath:
             path: {{ dir .Values.containerdSocket }}

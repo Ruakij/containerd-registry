@@ -21,6 +21,11 @@ config:
 # k3s and RKE2: /run/k3s/containerd/containerd.sock
 containerdSocket: /run/containerd/containerd.sock
 
+# Serves HTTPS with the certificate of a kubernetes.io/tls Secret in the release
+# namespace, which sets config.http.tls. The certificate is read at startup.
+tls:
+  existingSecret: ""
+
 service:
   port: 5000
 

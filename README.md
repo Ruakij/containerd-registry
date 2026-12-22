@@ -65,6 +65,11 @@ dockerd --registry-mirror=http://containerd-registry.kube-system:5000 \
   --insecure-registry=containerd-registry.kube-system:5000
 ```
 
+To serve HTTPS, name a `kubernetes.io/tls` Secret of the release namespace with
+`--set tls.existingSecret=<name>`. The certificate is read at startup, so a
+renewed one takes effect with `kubectl rollout restart` of the DaemonSet. Clients
+have to trust it and use `https://`.
+
 ## Configuration
 
 `config.yml`, JSON or YAML, under `config` in the chart values. `http` follows
