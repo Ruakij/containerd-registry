@@ -4,6 +4,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,6 +38,10 @@ const maxManifestSize = 4 << 20
 
 // ErrNotFound means the manifest or blob exists neither in containerd nor upstream.
 var ErrNotFound = errors.New("not found")
+
+// errNotManifest marks content that exists and is not a manifest. A digest names
+// the same bytes upstream, so no pull changes that.
+var errNotManifest = fmt.Errorf("%w: not a manifest", ErrNotFound)
 
 // maxRemembered bounds the failure, refresh and attestation memories.
 const maxRemembered = 10000
@@ -144,7 +149,7 @@ func (s *Store) manifest(ctx context.Context, name string, dgst digest.Digest, r
 		}
 	}
 	desc, data, err := read()
-	if errors.Is(err, ErrNotFound) && !pulled {
+	if errors.Is(err, ErrNotFound) && !errors.Is(err, errNotManifest) && !pulled {
 		if skip := s.skipPull(name, dgst); skip != nil {
 			return ocispec.Descriptor{}, nil, skip
 		}
@@ -267,13 +272,43 @@ func (s *Store) read(ctx context.Context, lookup func() (ocispec.Descriptor, err
 		return ocispec.Descriptor{}, nil, mapErr(err)
 	}
 	if info.Size > maxManifestSize {
-		return ocispec.Descriptor{}, nil, fmt.Errorf("%w: %s is %d bytes, too large for a manifest", ErrNotFound, desc.Digest, info.Size)
+		return ocispec.Descriptor{}, nil, fmt.Errorf("%w: %s is %d bytes, too large", errNotManifest, desc.Digest, info.Size)
 	}
-	data, err := content.ReadBlob(ctx, cs, ocispec.Descriptor{Digest: desc.Digest, Size: info.Size})
+	data, err := readManifest(ctx, cs, ocispec.Descriptor{Digest: desc.Digest, Size: info.Size})
 	if err != nil {
 		return ocispec.Descriptor{}, nil, fmt.Errorf("read %s: %w", desc.Digest, mapErr(err))
 	}
 	return describe(desc, data)
+}
+
+// readManifest returns the content of desc if it is a manifest or index. A layer
+// is refused by its first bytes, so it is never held in memory.
+func readManifest(ctx context.Context, cs content.Provider, desc ocispec.Descriptor) ([]byte, error) {
+	ra, err := cs.ReaderAt(ctx, desc)
+	if err != nil {
+		return nil, err
+	}
+	defer ra.Close()
+	head := make([]byte, min(desc.Size, 64))
+	if _, err := ra.ReadAt(head, 0); err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	if !bytes.HasPrefix(bytes.TrimLeft(head, " \t\r\n"), []byte("{")) {
+		return nil, errNotManifest
+	}
+	data, err := io.ReadAll(content.NewReader(ra))
+	if err != nil {
+		return nil, err
+	}
+	// Image configs and other JSON blobs have neither field.
+	var m struct {
+		Layers    json.RawMessage `json:"layers"`
+		Manifests json.RawMessage `json:"manifests"`
+	}
+	if err := json.Unmarshal(data, &m); err != nil || (m.Layers == nil && m.Manifests == nil) {
+		return nil, errNotManifest
+	}
+	return data, nil
 }
 
 // describe completes desc for data, after checking that data is the content of desc.Digest.
