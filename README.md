@@ -11,6 +11,15 @@ there is pulled by containerd itself, the way kubelet pulls it, so the only
 copy is the one the node keeps anyway. Push, authentication and access control
 are planned.
 
+## Contents
+- [Why](#why)
+- [Features](#features)
+- [Requirements](#requirements)
+- [Install](#install)
+- [Configuration](#configuration)
+- [How it works](#how-it-works)
+- [Development](#development)
+
 ## Why
 
 A registry mirror such as `registry:2` or zot stores every image it serves in
