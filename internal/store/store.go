@@ -182,6 +182,11 @@ func (s *Store) manifest(ctx context.Context, name string, dgst digest.Digest, r
 			return ocispec.Descriptor{}, nil, err
 		}
 		desc, data, err = read()
+		pulled = true
+	}
+	if pulled && errors.Is(err, errIncomplete) {
+		slog.Warn("image lacks blobs after a pull, containerd needs discard_unpacked_layers = false", "ref", name, "error", err)
+		s.rememberFailure(name, err)
 	}
 	if err == nil {
 		s.rememberAttestations(desc.MediaType, data)

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/content"
@@ -172,5 +173,21 @@ func TestIncompleteImage(t *testing.T) {
 		if data, err := s.byDigest("docker.io/library/x", dgst); err != nil || string(data) != manifest {
 			t.Errorf("with only the %s, after a pull that completes it = %q, %v", name, data, err)
 		}
+	}
+}
+
+// A pull that leaves blobs out, as with discard_unpacked_layers, is not repeated
+// for every request.
+func TestIncompleteAfterPull(t *testing.T) {
+	s := newContentStore(t)
+	s.failureTTL = time.Minute
+	dgst := s.put(t, fmt.Sprintf(`{"layers":[{"digest":%q}]}`, digest.FromString("\x1f\x8bgone")), nil)
+	for range 2 {
+		if _, err := s.byDigest("docker.io/library/x", dgst); !errors.Is(err, ErrNotFound) {
+			t.Errorf("= %v, want ErrNotFound", err)
+		}
+	}
+	if s.pulls != 1 {
+		t.Errorf("%d pulls, want 1", s.pulls)
 	}
 }

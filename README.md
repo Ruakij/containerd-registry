@@ -36,6 +36,10 @@ registry holds the socket, and clients such as dind get registry operations.
 
 - containerd with the CRI plugin, the runtime of kubelet. Tested with
   containerd 2.3 on k3s.
+- containerd keeps the layers it unpacks: `discard_unpacked_layers = false`
+  in the CRI plugin config, its default. With `true` layers go missing and
+  their manifests answer 404. Images pulled before that setting is turned off
+  stay incomplete until they are removed from the node and pulled again.
 - Pulls fetch the platform of the node. Manifests of other platforms answer
   only once requested by digest, which pulls them; attestation manifests
   answer 404.
