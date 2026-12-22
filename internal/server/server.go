@@ -71,7 +71,8 @@ const (
 	// stallTimeout cuts a client that takes longer for a write of copyBuffer
 	// and would keep its connection and memory.
 	stallTimeout = 10 * time.Second
-	// copyBuffer is the most written under one stall deadline.
+	// copyBuffer is large because every read of a containerd blob opens a gRPC
+	// stream, and small reads slow downloads down.
 	copyBuffer = 256 << 10
 )
 
@@ -319,6 +320,11 @@ func (w stallWriter) Write(b []byte) (n int, err error) {
 		n += written
 	}
 	return n, err
+}
+
+// ReadFrom is how http.ServeContent copies, here with copyBuffer.
+func (w stallWriter) ReadFrom(src io.Reader) (int64, error) {
+	return io.CopyBuffer(struct{ io.Writer }{w}, src, make([]byte, copyBuffer))
 }
 
 type recorder struct {

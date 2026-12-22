@@ -219,3 +219,33 @@ func TestStallWriterPieces(t *testing.T) {
 		t.Errorf("deadlines in %v, want %v", *d.left, want)
 	}
 }
+
+// readSizes records the largest read of a blob.
+type readSizes struct {
+	io.ReadSeeker
+	max *int
+}
+
+func (r readSizes) Read(p []byte) (int, error) {
+	*r.max = max(*r.max, len(p))
+	return r.ReadSeeker.Read(p)
+}
+
+func (readSizes) Close() error { return nil }
+
+type sizeStore struct {
+	fakeStore
+	max int
+}
+
+func (s *sizeStore) Blob(context.Context, digest.Digest) (ocispec.Descriptor, io.ReadSeekCloser, error) {
+	return ocispec.Descriptor{}, readSizes{bytes.NewReader(make([]byte, 1<<20)), &s.max}, nil
+}
+
+func TestBlobReadSize(t *testing.T) {
+	st := &sizeStore{}
+	h := New(st, &fakeRouter{}, slog.New(slog.DiscardHandler), Errors{NotFound: errNotFound})
+	if w := do(h, http.MethodGet, blobPath); w.Body.Len() != 1<<20 || st.max != 256<<10 {
+		t.Errorf("GET = %d bytes in reads of up to %d, want reads of 256 KiB", w.Body.Len(), st.max)
+	}
+}
