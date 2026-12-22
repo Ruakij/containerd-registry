@@ -17,6 +17,7 @@ import (
 
 	"github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/content"
+	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/pkg/labels"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/errdefs"
@@ -92,9 +93,9 @@ type Store struct {
 
 // New connects to the containerd socket at address, which serves both the
 // containerd and the CRI API. Manifests and image configs pulled only from
-// registry hosts that allowed rejects are not served. A ref whose pull found nothing answers not
-// the same error without another pull for failureTTL. A tag is pulled again to
-// follow upstream at most every tagTTL.
+// registry hosts that allowed rejects are not served. A ref whose pull failed
+// answers with that error without another pull for failureTTL. A tag is pulled
+// again to follow upstream at most every tagTTL.
 func New(ctx context.Context, address string, allowed func(host string) bool, failureTTL, tagTTL time.Duration) (*Store, error) {
 	c, err := client.New(address, client.WithDefaultNamespace(namespace))
 	if err != nil {
@@ -292,7 +293,7 @@ func (s *Store) remember(m *map[string]remembered, name string, ttl time.Duratio
 // it is an index. docker clients request them by digest, and a CRI pull of
 // one fails to unpack after fetching it and leaves a dangling image record.
 func (s *Store) rememberAttestations(mediaType string, data []byte) {
-	if mediaType != ocispec.MediaTypeImageIndex && mediaType != "application/vnd.docker.distribution.manifest.list.v2+json" {
+	if !images.IsIndexType(mediaType) {
 		return
 	}
 	var index ocispec.Index
