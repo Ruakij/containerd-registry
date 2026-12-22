@@ -285,6 +285,16 @@ func TestFailureSweep(t *testing.T) {
 	}
 }
 
+func TestRememberBound(t *testing.T) {
+	f := newFakeStore(time.Minute)
+	for i := range maxRemembered + 1 {
+		f.rememberFailure(fmt.Sprint(i), ErrNotFound)
+	}
+	if len(f.failed) > maxRemembered {
+		t.Errorf("%d entries, bound is %d", len(f.failed), maxRemembered)
+	}
+}
+
 func TestAttestations(t *testing.T) {
 	att := digest.FromString("attestation")
 	unknown := digest.FromString("unknown platform")

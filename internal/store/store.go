@@ -261,7 +261,8 @@ type remembered struct {
 	err   error
 }
 
-// remember records name in m for ttl, dropping the expired entries of a full m.
+// remember records name in m for ttl. A full m drops its expired entries, or
+// all of them when none is.
 func (s *Store) remember(m *map[string]remembered, name string, ttl time.Duration, err error) {
 	if ttl <= 0 {
 		return
@@ -277,6 +278,11 @@ func (s *Store) remember(m *map[string]remembered, name string, ttl time.Duratio
 			if !now.Before(r.until) {
 				delete(*m, n)
 			}
+		}
+		// Forgetting costs a repeated pull. Sweeping on every insert would not
+		// bound m.
+		if len(*m) >= maxRemembered {
+			clear(*m)
 		}
 	}
 	(*m)[name] = remembered{until: now.Add(ttl), err: err}
