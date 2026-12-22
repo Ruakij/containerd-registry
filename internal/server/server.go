@@ -277,8 +277,39 @@ func (s *server) blob(w http.ResponseWriter, r *http.Request, ref string) *regEr
 	h.Set("Content-Type", "application/octet-stream")
 	h.Set("Docker-Content-Digest", dgst.String())
 	h.Set("ETag", `"`+dgst.String()+`"`)
-	http.ServeContent(w, r, "", time.Time{}, rc)
+	rw := &rangeWriter{ResponseWriter: w}
+	http.ServeContent(rw, r, "", time.Time{}, rc)
+	if rw.unsatisfiable {
+		return &regError{http.StatusRequestedRangeNotSatisfiable, "RANGE_INVALID", "requested range not satisfiable", nil}
+	}
 	return nil
+}
+
+// rangeWriter holds back the plain text 416 of http.ServeContent, to answer it
+// with an OCI error.
+type rangeWriter struct {
+	http.ResponseWriter
+	unsatisfiable bool
+}
+
+func (w *rangeWriter) WriteHeader(status int) {
+	if status == http.StatusRequestedRangeNotSatisfiable {
+		w.unsatisfiable = true
+		return
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *rangeWriter) Write(b []byte) (int, error) {
+	if w.unsatisfiable {
+		return len(b), nil
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+// ReadFrom keeps the copy of the wrapped writer.
+func (w *rangeWriter) ReadFrom(src io.Reader) (int64, error) {
+	return io.Copy(w.ResponseWriter, src)
 }
 
 func busy(w http.ResponseWriter) *regError {

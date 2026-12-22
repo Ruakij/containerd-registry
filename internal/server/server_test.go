@@ -223,3 +223,16 @@ func TestErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestUnsatisfiableRange(t *testing.T) {
+	h := New(&fakeStore{}, &fakeRouter{}, slog.New(slog.DiscardHandler), Errors{NotFound: errNotFound})
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		w := do(h, method, "/v2/x/blobs/"+blobDigest.String(), "Range", "bytes=20-")
+		if w.Code != http.StatusRequestedRangeNotSatisfiable || w.Header().Get("Content-Type") != "application/json" || w.Header().Get("Content-Range") != "bytes */10" {
+			t.Fatalf("%s: %d %v", method, w.Code, w.Header())
+		}
+		if method == http.MethodGet && w.Body.String() != `{"errors":[{"code":"RANGE_INVALID","message":"requested range not satisfiable"}]}` {
+			t.Errorf("%s: body %q", method, w.Body.String())
+		}
+	}
+}
