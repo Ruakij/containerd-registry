@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -224,4 +225,46 @@ func TestShutdownWithinGracePeriod(t *testing.T) {
 	if shutdownTimeout >= grace {
 		t.Errorf("shutdown takes up to %v of a grace period of %v", shutdownTimeout, grace)
 	}
+}
+
+func TestChartMemoryLimit(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm is not installed")
+	}
+	env := regexp.MustCompile(`name: GOMEMLIMIT\s+value: "(.*)"`)
+	render := func(want string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("helm", append([]string{"template", "x", "../../charts/containerd-registry"}, args...)...)
+		cmd.Env = append(os.Environ(), "KUBECONFIG="+os.DevNull)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("helm template %v: %v", args, err)
+		}
+		got := ""
+		if m := env.FindSubmatch(out); m != nil {
+			got = string(m[1])
+		}
+		if got != want {
+			t.Errorf("GOMEMLIMIT with %v = %q, want %q", args, got, want)
+		}
+	}
+	for set, want := range map[string]string{
+		"":                                            "93952409",
+		"resources.limits.memory=1Gi":                 "751619276",
+		"resources.limits.memory=0.5Gi":               "375809638",
+		"resources.limits.memory=500M":                "350000000",
+		"resources.limits.memory=1000000":             "700000",
+		"resources.limits.memory=null":                "",
+		"goMemLimit=100MiB":                           "100MiB",
+		"resources.limits.memory=null,goMemLimit=off": "off",
+	} {
+		render(want, "--set", set)
+	}
+
+	// A number in a values file is a float64, which prints as 1e+08 by default.
+	values := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.WriteFile(values, []byte("goMemLimit: 100000000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	render("100000000", "--values", values)
 }

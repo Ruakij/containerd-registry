@@ -114,6 +114,9 @@ storage:
     address: /run/containerd/containerd.sock
 ```
 
+The chart sets `GOMEMLIMIT` to 70% of `resources.limits.memory`, which the
+value `goMemLimit` overrides.
+
 - At most 2 manifests over 256 KiB are sent at once. Blobs and smaller
   manifests are not limited.
 - A manifest request over the limit waits up to 5 seconds for a free slot and

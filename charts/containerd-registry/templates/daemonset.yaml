@@ -47,6 +47,11 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - -config=/etc/containerd-registry/config.yml
+          {{- with include "containerd-registry.goMemLimit" . }}
+          env:
+            - name: GOMEMLIMIT
+              value: {{ . | quote }}
+          {{- end }}
           ports:
             - name: http
               containerPort: {{ .Values.config.http.port | int }}
