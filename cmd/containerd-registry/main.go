@@ -113,7 +113,10 @@ func newServer(addr string, handler http.Handler) *http.Server {
 		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
-		ConnState:         capSendBuffer,
+		// Ends a request whose announced body never comes. It does not limit
+		// the response.
+		ReadTimeout: 10 * time.Second,
+		ConnState:   capSendBuffer,
 	}
 }
 

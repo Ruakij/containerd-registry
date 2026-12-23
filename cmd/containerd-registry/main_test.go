@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -88,6 +89,34 @@ func TestShutdownCutsRunningRequests(t *testing.T) {
 	<-running
 	if err := shutdown(srv.Config, 10*time.Millisecond); err != nil {
 		t.Errorf("shutdown = %v", err)
+	}
+}
+
+func TestRequestBodyTimesOut(t *testing.T) {
+	if newServer("", nil).ReadTimeout <= 0 {
+		t.Error("a request body is waited for without end")
+	}
+}
+
+// ReadTimeout is about the request: a download may take longer.
+func TestResponseOutlastsReadTimeout(t *testing.T) {
+	srv := httptest.NewUnstartedServer(nil)
+	srv.Config = newServer("", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		if r.Context().Err() == nil {
+			_, _ = io.WriteString(w, "all of it")
+		}
+	}))
+	srv.Config.ReadTimeout = 100 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+	resp, err := http.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if body, err := io.ReadAll(resp.Body); err != nil || string(body) != "all of it" {
+		t.Errorf("response = %q, %v", body, err)
 	}
 }
 

@@ -124,6 +124,7 @@ value `goMemLimit` overrides.
   ones get 429 at once.
 - A client below about 50 KB/s can be cut off. It has 10 seconds to take each
   256 KiB.
+- So is one that does not send the body its request announces within 10 seconds.
 
 A manifest or index of more than 4 MiB or 50000 JSON values answers 404,
 which bounds the memory needed to read it. An image layer takes about 4 values.
