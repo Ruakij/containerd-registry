@@ -129,6 +129,9 @@ func newServer(addr string, handler http.Handler) *http.Server {
 		// containerd leaves the connections of a pull idle, each of which
 		// counts against the connection limit.
 		IdleTimeout: time.Second,
+		// The default of 1 MiB would let the connections hold more than the
+		// memory limit of the chart in request headers.
+		MaxHeaderBytes: 32 << 10,
 	}
 }
 

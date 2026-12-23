@@ -136,7 +136,8 @@ only connect. The kernel answers the TCP liveness probe, which therefore only
 detects a process that is gone. A closed connection counts until the client has
 taken the response, which it has 30 seconds for. An idle one is closed after 1
 second. A containerd pull uses a connection per layer it downloads at once, 3 by
-default. The server speaks HTTP/1.1 only.
+default. The server speaks HTTP/1.1 only and answers request headers over 32 KiB
+with 431.
 
 Unknown keys are rejected. Endpoints, mirrors, TLS and credentials of the
 upstreams belong in the registry config of the node.

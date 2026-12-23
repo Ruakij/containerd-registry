@@ -255,6 +255,26 @@ func TestCloseEndsAcceptAtLimit(t *testing.T) {
 	}
 }
 
+func TestLargeRequestHeaderRefused(t *testing.T) {
+	srv := httptest.NewUnstartedServer(nil)
+	srv.Config = newServer("", http.NotFoundHandler())
+	srv.Start()
+	defer srv.Close()
+	req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Large", strings.Repeat("a", 100<<10))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestHeaderFieldsTooLarge {
+		t.Errorf("got %d, want 431", resp.StatusCode)
+	}
+}
+
 // Probes connect without sending, which the limit does not delay.
 func TestChartProbesConnect(t *testing.T) {
 	daemonset, err := os.ReadFile("../../charts/containerd-registry/templates/daemonset.yaml")
