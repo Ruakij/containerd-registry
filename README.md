@@ -130,8 +130,9 @@ value `goMemLimit` overrides.
 A manifest or index of more than 4 MiB or 50000 JSON values answers 404,
 which bounds the memory needed to read it. An image layer takes about 4 values.
 
-`http.maxConnections` bounds the memory of the connections, 64 by default.
-Further ones wait to be accepted until one closes, so the probes of the chart
+`http.maxConnections` bounds the memory of the connections, 64 by default. 64
+fits the 192Mi memory limit of the chart, so raise both together. Further
+connections wait to be accepted until one closes, so the probes of the chart
 only connect. The kernel answers the TCP liveness probe, which therefore only
 detects a process that is gone. A closed connection counts until the client has
 taken the response, which it has 30 seconds for. An idle one is closed after 1

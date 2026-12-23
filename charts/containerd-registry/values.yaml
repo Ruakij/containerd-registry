@@ -34,7 +34,7 @@ resources:
     cpu: 10m
     memory: 32Mi
   limits:
-    memory: 128Mi
+    memory: 192Mi
 
 # GOMEMLIMIT of the registry, such as 100MiB or off. Empty takes 70% of
 # resources.limits.memory, and sets none without a limit.

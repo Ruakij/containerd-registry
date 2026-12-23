@@ -520,7 +520,7 @@ func TestChartMemoryLimit(t *testing.T) {
 		}
 	}
 	for set, want := range map[string]string{
-		"":                                            "93952409",
+		"":                                            "140928614",
 		"resources.limits.memory=1Gi":                 "751619276",
 		"resources.limits.memory=0.5Gi":               "375809638",
 		"resources.limits.memory=500M":                "350000000",
