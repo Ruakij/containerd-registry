@@ -4,10 +4,10 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -52,8 +52,8 @@ func run(configPath string) error {
 	if err := level.UnmarshalText([]byte(cfg.Log.Level)); err != nil {
 		return err
 	}
-	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
-	slog.SetDefault(log)
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	slog.SetDefault(logger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -65,18 +65,23 @@ func run(configPath string) error {
 	}
 	defer func() { _ = st.Close() }()
 
-	srv := newServer(net.JoinHostPort(cfg.HTTP.Address, cfg.HTTP.Port), server.New(st, router{routes}, log, server.Errors{
+	srv := newServer(net.JoinHostPort(cfg.HTTP.Address, cfg.HTTP.Port), server.New(st, router{routes}, logger, server.Errors{
 		NotFound:        store.ErrNotFound,
 		UnknownUpstream: route.ErrUnknownUpstream,
 		InvalidName:     route.ErrInvalidName,
 	}))
+	tcp, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		return err
+	}
+	connections := newListener(tcp.(*net.TCPListener), cfg.HTTP.MaxConnections)
 	errc := make(chan error, 1)
 	go func() {
-		log.Info("serving", "address", srv.Addr, "version", version)
+		logger.Info("serving", "address", srv.Addr, "version", version)
 		if cfg.HTTP.TLS != nil {
-			errc <- srv.ListenAndServeTLS(cfg.HTTP.TLS.Cert, cfg.HTTP.TLS.Key)
+			errc <- srv.ServeTLS(connections, cfg.HTTP.TLS.Cert, cfg.HTTP.TLS.Key)
 		} else {
-			errc <- srv.ListenAndServe()
+			errc <- srv.Serve(connections)
 		}
 	}()
 
@@ -109,26 +114,21 @@ func shutdown(srv *http.Server, timeout time.Duration) error {
 const sendBuffer = 256 << 10
 
 func newServer(addr string, handler http.Handler) *http.Server {
+	// HTTP/2 would hold the memory of many requests for each connection.
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
 	return &http.Server{
+		Protocols:         protocols,
+		ErrorLog:          log.New(serverLog{}, "", 0),
 		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		// Ends a request whose announced body never comes. It does not limit
 		// the response.
 		ReadTimeout: 10 * time.Second,
-		ConnState:   capSendBuffer,
-	}
-}
-
-func capSendBuffer(c net.Conn, state http.ConnState) {
-	if state != http.StateNew {
-		return
-	}
-	if t, ok := c.(*tls.Conn); ok {
-		c = t.NetConn()
-	}
-	if t, ok := c.(*net.TCPConn); ok {
-		_ = t.SetWriteBuffer(sendBuffer)
+		// containerd leaves the connections of a pull idle, each of which
+		// counts against the connection limit.
+		IdleTimeout: time.Second,
 	}
 }
 

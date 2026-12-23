@@ -102,6 +102,7 @@ http:
   address: 0.0.0.0
   port: "5000"
   tls: {cert: ..., key: ...}   # optional
+  maxConnections: 64       # connections open at once, see below
 proxy:
   default: docker.io       # upstream of requests that name none
   failureTTL: 10s          # how long a failed pull is answered with the same error without asking again; 0 = never
@@ -128,6 +129,14 @@ value `goMemLimit` overrides.
 
 A manifest or index of more than 4 MiB or 50000 JSON values answers 404,
 which bounds the memory needed to read it. An image layer takes about 4 values.
+
+`http.maxConnections` bounds the memory of the connections, 64 by default.
+Further ones wait to be accepted until one closes, so the probes of the chart
+only connect. The kernel answers the TCP liveness probe, which therefore only
+detects a process that is gone. A closed connection counts until the client has
+taken the response, which it has 30 seconds for. An idle one is closed after 1
+second. A containerd pull uses a connection per layer it downloads at once, 3 by
+default. The server speaks HTTP/1.1 only.
 
 Unknown keys are rejected. Endpoints, mirrors, TLS and credentials of the
 upstreams belong in the registry config of the node.

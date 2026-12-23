@@ -55,16 +55,14 @@ spec:
           ports:
             - name: http
               containerPort: {{ .Values.config.http.port | int }}
+          # A TCP connection is established also at the connection limit of the
+          # registry, where an HTTP request waits.
           readinessProbe:
-            httpGet:
-              path: /healthz
+            tcpSocket:
               port: http
-              scheme: {{ include "containerd-registry.scheme" . | upper }}
           livenessProbe:
-            httpGet:
-              path: /healthz
+            tcpSocket:
               port: http
-              scheme: {{ include "containerd-registry.scheme" . | upper }}
           securityContext:
             # The containerd socket is owned by root, and connecting as its
             # owner needs no capabilities.

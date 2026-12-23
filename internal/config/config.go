@@ -29,7 +29,13 @@ type HTTP struct {
 	Address string `json:"address"`
 	Port    string `json:"port"`
 	TLS     *TLS   `json:"tls"`
+	// MaxConnections bounds the open connections, each of which holds memory;
+	// further ones wait to be accepted.
+	MaxConnections int `json:"maxConnections"`
 }
+
+// defaultMaxConnections is measured to fit the memory limit of the chart.
+const defaultMaxConnections = 64
 
 type TLS struct {
 	Cert string `json:"cert"`
@@ -109,6 +115,9 @@ func (c *Config) setDefaults() {
 	if c.HTTP.Port == "" {
 		c.HTTP.Port = "5000"
 	}
+	if c.HTTP.MaxConnections == 0 {
+		c.HTTP.MaxConnections = defaultMaxConnections
+	}
 	if c.Storage.Containerd.Address == "" {
 		c.Storage.Containerd.Address = "/run/containerd/containerd.sock"
 	}
@@ -122,6 +131,9 @@ func (c *Config) validate() error {
 	}
 	if t := c.HTTP.TLS; t != nil && (t.Cert == "" || t.Key == "") {
 		return errors.New("http.tls: cert and key are both required")
+	}
+	if c.HTTP.MaxConnections < 0 {
+		return fmt.Errorf("http.maxConnections: %d is negative", c.HTTP.MaxConnections)
 	}
 	for host := range c.Proxy.Registries {
 		if host == "" || strings.Contains(host, "/") {

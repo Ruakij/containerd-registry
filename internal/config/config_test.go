@@ -12,7 +12,7 @@ import (
 func TestLoad(t *testing.T) {
 	defaults := Config{
 		Log:     Log{Level: "info"},
-		HTTP:    HTTP{Address: "0.0.0.0", Port: "5000"},
+		HTTP:    HTTP{Address: "0.0.0.0", Port: "5000", MaxConnections: 64},
 		Proxy:   Proxy{FailureTTL: Duration(10 * time.Second), TagTTL: Duration(time.Minute)},
 		Storage: Storage{Containerd: Containerd{Address: "/run/containerd/containerd.sock"}},
 	}
@@ -33,6 +33,7 @@ log:
 http:
   address: 127.0.0.1
   port: "5001"
+  maxConnections: 5
   tls: {cert: /c, key: /k}
 proxy:
   default: docker.io
@@ -48,7 +49,7 @@ storage:
 			want: &Config{
 				DistSpecVersion: "1.1.1",
 				Log:             Log{Level: "debug"},
-				HTTP:            HTTP{Address: "127.0.0.1", Port: "5001", TLS: &TLS{Cert: "/c", Key: "/k"}},
+				HTTP:            HTTP{Address: "127.0.0.1", Port: "5001", TLS: &TLS{Cert: "/c", Key: "/k"}, MaxConnections: 5},
 				Proxy:           Proxy{Default: "docker.io", FailureTTL: Duration(90 * time.Second), TagTTL: Duration(5 * time.Minute), Registries: map[string]Registry{"docker.io": {}, "ghcr.io": {}}},
 				Storage:         Storage{Containerd: Containerd{Address: "/run/k3s/containerd/containerd.sock"}},
 			},
@@ -58,7 +59,7 @@ storage:
 			data: `{"http": {"port": "6000"}, "proxy": {"default": "quay.io", "registries": {"quay.io": {}}}}`,
 			want: &Config{
 				Log:     defaults.Log,
-				HTTP:    HTTP{Address: "0.0.0.0", Port: "6000"},
+				HTTP:    HTTP{Address: "0.0.0.0", Port: "6000", MaxConnections: 64},
 				Proxy:   Proxy{Default: "quay.io", FailureTTL: defaults.Proxy.FailureTTL, TagTTL: defaults.Proxy.TagTTL, Registries: map[string]Registry{"quay.io": {}}},
 				Storage: defaults.Storage,
 			},
@@ -73,6 +74,7 @@ storage:
 			data: "proxy: {tagTTL: 0s}",
 			want: &Config{Log: defaults.Log, HTTP: defaults.HTTP, Proxy: Proxy{FailureTTL: defaults.Proxy.FailureTTL}, Storage: defaults.Storage},
 		},
+		{name: "negative maxConnections", data: "http: {maxConnections: -1}", wantErr: "http.maxConnections"},
 		{name: "negative tagTTL", data: "proxy: {tagTTL: -1s}", wantErr: "proxy.tagTTL"},
 		{name: "invalid tagTTL", data: "proxy: {tagTTL: 10}", wantErr: "not a string"},
 		{name: "negative failureTTL", data: "proxy: {failureTTL: -1s}", wantErr: "proxy.failureTTL"},
