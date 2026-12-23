@@ -130,6 +130,36 @@ func TestNotAManifest(t *testing.T) {
 	}
 }
 
+// A manifest is refused before decoding takes memory per value.
+func TestTooManyValues(t *testing.T) {
+	s := newContentStore(t)
+	layer := s.put(t, "\x1f\x8blayer", nil)
+	many := func(value string) string {
+		return strings.Repeat(value+",", maxValues) + value
+	}
+	for name, data := range map[string]string{
+		"index":  `{"manifests":[` + many(`{}`) + `]}`,
+		"layers": `{"layers":[` + many(`{}`) + `]}`,
+		"urls":   `{"layers":[],"config":{"urls":[` + many(`""`) + `]}}`,
+	} {
+		if data, err := s.byDigest("docker.io/library/x", s.put(t, data, nil)); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s = %d bytes, %v, want ErrNotFound", name, len(data), err)
+		}
+	}
+	if s.pulls != 0 {
+		t.Errorf("%d pulls for content that is there, want none", s.pulls)
+	}
+
+	for name, data := range map[string]string{
+		"1000 layers":           `{"layers":[` + strings.Repeat(fmt.Sprintf(`{"mediaType":"a","digest":%q,"size":7},`, layer), 999) + fmt.Sprintf(`{"digest":%q}]}`, layer),
+		"separators in strings": `{"manifests":[],"annotations":{"a":"` + strings.Repeat(`\",[{`, maxValues) + `\\"}}`,
+	} {
+		if _, err := s.byDigest("docker.io/library/x", s.put(t, data, nil)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestManifestHeldBeforeRead(t *testing.T) {
 	s := newContentStore(t)
 	const data = `{"schemaVersion":2,"manifests":[]}`

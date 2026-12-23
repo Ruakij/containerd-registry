@@ -122,6 +122,9 @@ storage:
 - A client below about 50 KB/s can be cut off. It has 10 seconds to take each
   256 KiB.
 
+A manifest or index of more than 4 MiB or 50000 JSON values answers 404,
+which bounds the memory needed to read it. An image layer takes about 4 values.
+
 Unknown keys are rejected. Endpoints, mirrors, TLS and credentials of the
 upstreams belong in the registry config of the node.
 

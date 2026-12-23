@@ -38,6 +38,11 @@ const namespace = "k8s.io"
 // layer requested as a manifest out of memory.
 const maxManifestSize = 4 << 20
 
+// maxValues bounds the JSON values of a manifest or index. Decoding takes memory
+// per value, so 4 MiB of empty entries would take hundreds of MiB. Images stay
+// far below: a layer takes 4 values.
+const maxValues = 50000
+
 // ErrNotFound means the manifest or blob exists neither in containerd nor upstream.
 var ErrNotFound = errors.New("not found")
 
@@ -367,6 +372,10 @@ func readManifest(ctx context.Context, cs content.Provider, desc ocispec.Descrip
 	if err != nil {
 		return nil, nil, err
 	}
+	// Every decode of data happens after this one check.
+	if countValues(data) > maxValues {
+		return nil, nil, fmt.Errorf("%w: more than %d JSON values", errNotManifest, maxValues)
+	}
 	// Image configs and other JSON blobs have neither layers nor manifests.
 	var m struct {
 		Config    *ocispec.Descriptor `json:"config"`
@@ -384,6 +393,23 @@ func readManifest(ctx context.Context, cs content.Provider, desc ocispec.Descrip
 		blobs = append(blobs, *m.Config)
 	}
 	return data, blobs, nil
+}
+
+// countValues counts the values of the JSON document data without decoding it,
+// rounding up: one per comma, object and array outside strings.
+func countValues(data []byte) (n int) {
+	inString := false
+	for i := 0; i < len(data); i++ {
+		switch c := data[i]; {
+		case inString && c == '\\':
+			i++
+		case c == '"':
+			inString = !inString
+		case !inString && (c == ',' || c == '{' || c == '['):
+			n++
+		}
+	}
+	return n
 }
 
 // isJSON says whether the content begins as a JSON object, as manifests and
